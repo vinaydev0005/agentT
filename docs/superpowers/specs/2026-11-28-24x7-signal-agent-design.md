@@ -33,7 +33,7 @@ The project is signal-only **by design**: `build_live` rejects any `settings.mod
 |---|---|
 | Hosting | GitHub Actions, self-dispatching worker (§3) — *user-chosen, public repo* |
 | Go-live | Shadow first, flip with one command `/live` (§6) — *user-chosen* |
-| History | Download 1+ year of M1 history (Dukascopy ticks), **store only 15m + 1h** — *user-chosen* |
+| History | Download 1+ year of M1 history (Dukascopy ticks) and **keep 15m on disk only** — the 1h is resampled from it — *user-chosen* |
 | Universe | EUR/USD, GBP/USD, USD/JPY, AUD/USD **and other popular pairs** → 17 pairs, tiered (§5.2) |
 | Account currency | `account_currency` in config (USD or INR) — *user-chosen* |
 | Account equity | `ACCOUNT_EQUITY` GitHub Secret, fallback 100 (user's starting balance) — *user-chosen* |
@@ -56,13 +56,16 @@ Facts established by inspection and by live probes, not assumed:
 | There is **no** `/live` command; `OverrideStore.effective_mode` only *demotes* | `engine/commands.py`, `learning/overrides.py` |
 | `build_strategies` skips disabled/off strategies using **config only**; overrides contribute parameters only (wiring.py:84-91) | source |
 | The scheduler's `_last_done` map is **in-memory only**; all durable state lives in gitignored `data/` | `engine/scheduler.py`, `.gitignore:15` |
-| The archive is at `data/candles/{SYM}_{tf}.csv`, append-only, **never pruned**, and stores only 15m + 1h | `storage/candle_archive.py` |
-| The M1 history file is needed **only** as a bootstrap before the archive matures past `min_archive_days` | `learning/jobs.py:87-106` |
+| The archive is at `data/candles/{SYM}_{tf}.csv`, append-only (it writes only bars newer than the last archived one), **never pruned**, and — as the live pipeline uses it — holds only the processed timeframe, 15m | `storage/candle_archive.py` |
+| The `history:` config block is a **fallback** the archive normally pre-empts: `load_frames` only reads it when the archive is too short | `learning/jobs.py:87-106` |
 | `load_frames` needs 15m (entry) + 1h (HTF); the tuner and the ML meta-labeler both consume exactly that | `learning/evaluator.py`, `learning/features.py` |
 | L1 segments are a **three-level hierarchy** — strategy / strategy×symbol / strategy×session — not a four-way cross; Bonferroni corrects over only the segments that reach the trade minimum | `learning/analytics.py:108-118, 263` |
 | Yahoo 15m is hard-capped at **60 calendar days** (`range` *and* `period1/period2` both return 422 beyond it); Yahoo 1h reaches **365 days** via `period1/period2` (6,247 bars, 364-day span) | probes |
 | Dukascopy's public tick feed works without an account: 3,614 ticks/hour for EUR/USD Jan-2025, 20-byte `>3I2f` records, prices ×10⁵, LZMA-compressed. Pre-built `BID_candles_min_1.bi5` returns **503**, so history must be aggregated from ticks | probes |
-| Twelve Data's free tier (800/day) covers only **8 symbols** at 96 bars/day | arithmetic on the documented limit |
+| The live archive stores **only the event's timeframe** — `orchestrator.py:137` archives the fetched candles for the timeframe being processed, and `market.timeframes` is `["15m"]`. So the **1h file is never written**, and `trend_pullback` (which needs a 1h frame) can never get archive frames | source |
+| `load_frames` prefers the archive whenever it spans ≥ `min_archive_days` and only falls back to a `history:` file otherwise. Once the Yahoo seed fills the archive, a **separate deep-history file would never be read** | `learning/jobs.py:91-105` |
+| The archive path returns raw OHLC with **no bid/ask**. `SpreadFilter` then does nothing ("no bid/ask data (e.g. mid-only history): nothing to check") and `scale_spread`'s 2× cost stress is a no-op — so a tuner evaluation over archive frames would be a **zero-cost backtest**, systematically optimistic, with the tuner's cost guard silently vacuous | `filters/fx_filters.py:49-50`, `learning/evaluator.py:21-30` |
+| Twelve Data's free tier allows 800 calls/day; each symbol costs 96 + 24 = **120 calls/day** (15m + 1h), so it covers **6 symbols** | arithmetic on the documented limit |
 | GitHub Actions: standard runners are **free on public repos**; the Free plan on private repos gives 2,000 CI min/month against the 43,200 needed for 24×7; jobs cap at 6 h; `schedule` is best-effort and **may drop** jobs; public repos auto-disable scheduled workflows after 60 days of inactivity; **`workflow_dispatch` triggered by `GITHUB_TOKEN` *does* create a run** (a documented exception); `workflow_run` chaining is capped at three levels | GitHub docs |
 | Actions cache: entries are immutable; `restore-keys` prefix-match returns the **most recently created** cache; 10 GB/repo; LRU eviction after 7 days unused | GitHub docs |
 | `selftest` takes 9.4 s — cheap enough to run at the head of every worker run | measured |
@@ -81,7 +84,7 @@ Two workflow files. **Neither depends on cron for liveness.**
 │                                                           │
 │   job: worker          timeout-minutes: 355               │
 │     ├─ restore state     (actions/cache, unique key)      │
-│     ├─ seed archive      (only if shorter than 45 days)   │
+│     ├─ seed archive      (merge + seed; idempotent)       │
 │     ├─ selftest          (9.4 s — every run)               │
 │     ├─ python -m tradingagent run --max-minutes 340        │
 │     │     └─ the live loop: 15m candles, Telegram, learning│
@@ -143,13 +146,16 @@ double-trades.
 | Telegram poll offset | `data/telegram_offset.txt` | cache | prevents replaying old commands |
 | Provider quota counter | `data/twelvedata_budget.json` | cache | |
 | Kill switch | `data/KILL_SWITCH` | cache | `/pause` must survive a handover |
-| Candle archive | `data/candles/*_{15m,1h}.csv` | cache **+ re-seed** | re-seeded from Yahoo if shorter than 45 days |
-| Deep history (1 yr) | `data/history/*` | **separate stable cache key** | written once, never rewritten |
+| Candle archive | `data/candles/*_{15m,1h}.csv` | cache **+ re-seed** | holds the 60-day Yahoo seed **and** the merged 1-year Dukascopy history; re-seeded if shorter than 45 days |
+| Deep-history staging | `data/history/{SYM}_15m.csv` | cache | written by the bootstrap workflow, merged into the archive by the seeder |
+| Basis calibration | `data/history/{SYM}_basis.json` | cache | the frozen mid−bid offset, computed once per symbol |
 | Learning log | `data/learning_log.jsonl` | cache | idempotency marker for the cycles |
 | Secrets | — | GitHub Secrets | never in the repo, never in the cache |
 
-The archive grows ~230 KB/day across 17 symbols; the DB is the only unbounded asset, hence the
-`events` prune.
+The archive grows ~230 KB/day across 17 symbols, and ~5 MB once the four majors carry their merged
+one-year history — roughly **10 MB per cache entry**. The DB is the only unbounded asset, hence the
+`events` prune. Since each run saves a *unique* cache key, entries accumulate at ~40 MB/day and are
+evicted by GitHub's 7-day unused rule — about 280 MB live at any time, against a 10 GB limit.
 
 ### 3.5 Failure handling
 
@@ -170,9 +176,10 @@ self-heals from Yahoo, so learning data stays continuous even when a bar was ski
 
 The successor cannot trade until the runner is scheduled, the repo checked out, dependencies
 installed and state restored — ~1.5-3 minutes, every ~6 hours. The agent is therefore live for
-roughly **99.3% of the day** (about 10-15 minutes lost to handovers), missing ~7 of 96 daily bars.
-Schedule-based cron would lose far more to delayed and dropped jobs; a cloud VM would be 100% but
-requires a card on file.
+roughly **99.3% of the day** (about 10-15 minutes lost to four handovers), which costs **4-8 of the
+96 daily bars** — a handover gap that straddles one bar boundary loses that bar, and one that
+straddles two loses both. Schedule-based cron would lose far more to delayed and dropped jobs; a
+cloud VM would be 100% but requires a card on file.
 
 ---
 
@@ -181,7 +188,9 @@ requires a card on file.
 ### 4.1 Lifecycle
 
 1. **Restore state** from the cache.
-2. **Seed the archive** if it is missing or spans < 45 days (§5.4).
+2. **Seed the archive** (§5.4): merge any Dukascopy staging file, write the Yahoo 60-day window over
+   the top, and rebuild the 1h file. Runs every time; it is idempotent and cheap once the archive is
+   long enough.
 3. **`selftest`** — 9.4 s, every run. Failing it refuses to start.
 4. **Trade** for ~340 minutes: the existing `run_loop`, which polls every 10 s, processes each
    closed 15m candle, and calls `refresh()` each pass to hot-reload overrides and answer Telegram
@@ -195,8 +204,8 @@ requires a card on file.
 
 ```
 tradingagent run --max-minutes 340      # bounded run (new)
-tradingagent seed --min-days 45          # (new) archive seeding only
-tradingagent download-history --symbol EUR_USD --days 365   # (new) Dukascopy
+tradingagent seed --min-days 45          # (new) archive seeding and merge only
+tradingagent download-history --symbol EUR_USD --days 365   # (new) Dukascopy → staging file
 ```
 
 `run_loop` gains a deadline; the worker relies on a clean exit well inside the 355-minute job cap
@@ -215,7 +224,7 @@ Configured in `symbols.yaml` as `provider` + `fallback_providers`, wrapped by `F
 CachingProvider  (1h cached for an hour; 15m cached until last_open + 2 x timeframe)
 └── FallbackProvider
     ├── yahoo        ← primary. NO key, NO account. Mid prices + assumed 1.0-pip spread.
-    ├── twelvedata   ← real-time, real bid/ask. Free key. 800/day ⇒ covers only 8 symbols.
+    ├── twelvedata   ← real-time, real bid/ask. Free key. 800/day ⇒ covers ~6 symbols with both timeframes.
     └── oanda        ← real bid/ask. Free *practice* account (demo money, still ₹0).
 ```
 
@@ -229,11 +238,22 @@ so it remains available as an opt-in line).
 
 | Tier | Pairs | Rationale |
 |---|---|---|
-| **A — full attention** (8) | EUR_USD, GBP_USD, USD_JPY, AUD_USD, USD_CAD, USD_CHF, NZD_USD, EUR_GBP | Most liquid, tightest spreads. 8 × 96 bars/day = **768 requests/day — just inside Twelve Data's 800/day cap**, so Tier A can have real bid/ask spreads. |
-| **B — secondary** (9) | EUR_JPY, GBP_JPY, AUD_JPY, EUR_CHF, GBP_CHF, AUD_CHF, NZD_JPY, USD_SEK, USD_NOK | Popular crosses and USD majors; Yahoo mid prices are acceptable here. |
+| **A — full attention** (6) | EUR_USD, GBP_USD, USD_JPY, AUD_USD, USD_CAD, USD_CHF | The six most liquid. **Sized to the free real-bid/ask provider:** 6 symbols × (96 fifteen-minute bars + 24 hourly bars) = **720 calls/day**, inside Twelve Data's 800/day cap. So if Yahoo ever goes down, all of Tier A still trades on real bid/ask. |
+| **B — secondary** (11) | NZD_USD, EUR_GBP, EUR_JPY, GBP_JPY, AUD_JPY, EUR_CHF, GBP_CHF, AUD_CHF, NZD_JPY, USD_SEK, USD_NOK | Popular crosses and USD majors. Yahoo mid prices are acceptable here; under a Yahoo outage these are the ones that fall back to an assumed spread or get skipped. |
 
-All 17 verified as live Yahoo tickers. Cost per cycle: 17 requests per 15 minutes → 1,632/day
-against Yahoo's budget (30/min, uncapped daily). The 1h frame is cached for an hour.
+All 17 verified as live Yahoo tickers.
+
+**The honest limit of the fallback chain.** Yahoo is the primary, and its mid prices plus an assumed
+1.0-pip spread are what the agent normally trades. Real bid/ask needs Twelve Data (800 calls/day,
+key required) or OANDA practice (free account, generous limits). Twelve Data alone carries **720
+calls/day**, so it covers Tier A completely and part of Tier B; OANDA covers the rest when it is
+configured. With **no** optional key at all, a Yahoo outage means the uncovered symbols are **skipped
+that cycle** — the agent says so on Telegram rather than trading on invented prices.
+
+Yahoo's own load: 17 symbols × 120 calls/day ≈ **2,040 calls/day** against a 30-per-minute pace
+limit (no daily cap). The 15m fetches arrive 17 at a time every 15 minutes; the hourly 1h refresh can
+briefly coincide with a 15m cycle (34 calls in one minute), and the request budget paces those rather
+than bursting them.
 
 ### 5.3 Freshness — a lag window
 
@@ -255,18 +275,40 @@ close is at most 2 bars old.
 This is deliberately a *disclosure* trade-off: a slightly older setup, clearly labelled, beats a
 perfectly fresh setup that never arrives.
 
-### 5.4 Seeding the archive — 60 days of 15m, free, on day one
+### 5.4 The archive — 15m **and** 1h, seeded and maintained
 
-At first start (and whenever the archive is short), the worker fetches `range=60d&interval=15m` per
-symbol — **one request each** — and writes:
+Today the archive holds **only the event's timeframe**: `orchestrator.py:137` archives the fetched
+15m candles, and `market.timeframes` is `["15m"]`. But `trend_pullback` runs on a 1h frame
+(`higher_timeframe = "1h"`), and `load_frames` only returns archive frames if it can also load the
+`{symbol, "1h"}` file. **That file is never written**, so today the archive path can never serve
+`trend_pullback` at all — the tuner would fall through to the (unset) `history:` block and report
+"no history yet".
 
-```
-data/candles/EUR_USD_15m.csv   ← Yahoo's 60 days (≈5,664 slots, weekends dropped)
-data/candles/EUR_USD_1h.csv    ← resampled from the 15m via resample_ohlc()
-```
+Two changes close that:
 
-`resample_ohlc` labels bars by open time and drops empty bins, so weekends stay as holes rather than
-fake candles — matching the existing archive format exactly.
+1. **Seed.** At first start (and whenever the archive is short), the worker fetches
+   `range=60d&interval=15m` per symbol — **one request each** — and writes:
+
+   ```
+   data/candles/EUR_USD_15m.csv   ← Yahoo's 60 days (≈5,664 slots, weekends dropped)
+   data/candles/EUR_USD_1h.csv    ← resampled from the 15m via resample_ohlc()
+   ```
+
+   `resample_ohlc` labels bars by open time and drops empty bins, so weekends stay as holes rather
+   than fake candles — matching the existing archive format exactly.
+
+   Seeding is **not** an append: `CandleArchive.add` only writes bars *newer* than the last archived
+   one, so it can never backfill. A new `CandleArchive.seed(symbol, timeframe, frame)` merges —
+   concatenate, de-duplicate by timestamp, sort, rewrite — and is idempotent.
+
+2. **Maintain.** After the live 15m tail is archived, the same tail is resampled to 1h and the
+   **closed** 1h bars are appended to the 1h file. The forming 1h bar is dropped with the existing
+   `drop_forming_candle` helper, so a partial hour is never archived. The 1h file is therefore always
+   the resampling of the same 15m bars the 1h strategy actually reads — the two timeframes cannot
+   drift.
+
+This is what makes the learning layer work at all: without a maintained 1h file, the tuner and the
+ML meta-labeler have no frames to consume.
 
 `min_archive_days` changes from **60 to 45**. Yahoo's 60-calendar-day window spans ~59-60 days and
 the comparison is `>=`, so 60 sits exactly on the boundary and would flip day to day. 45 is cleared
@@ -275,32 +317,72 @@ comfortably while still refusing to tune on a couple of weeks of noise.
 Result: **the tuner and the ML meta-labeler switch on from day one** instead of idling for 60 days,
 and the archive self-heals if it is ever lost.
 
-### 5.5 Deep 15m history — the Dukascopy downloader
+### 5.5 Deep 15m history — the Dukascopy downloader, merged into the archive
 
 Only the 15m depth remains capped at 60 days. Since the tuner walks forward on 15m, a 60-day window
-gives a ~41-day train / ~18-day test split — often short of `min_trades: 30`.
+gives a ~17-day test split — often short of `min_trades: 30`.
 
-**The downloader:** `tradingagent/download/history.py` (CLI: `tradingagent download-history`) — pulls
-Dukascopy's public tick feed, aggregates to M1 in memory, then resamples to 15m + 1h.
+**The downloader** (CLI: `tradingagent download-history`) pulls Dukascopy's public tick feed,
+aggregates to M1 in memory, and resamples to 15m.
 
 | | |
 |---|---|
 | Scope | The 4 majors, 1 year (configurable list + range) |
 | Download | ~440 MB of ticks per symbol-year → ~1.8 GB one-time |
-| Stored | **15m + 1h only ≈ 2.5 MB per symbol-year** |
-| Where | `data/history/`, in its **own cache with a stable key** — written once, never rewritten |
+| Stored | **15m only, ≈ 1 MB per symbol-year** |
+| Where | `data/history/{SYM}_15m.csv` — a staging file, merged into the archive by the seeder |
 | When | A one-shot `bootstrap.yml` workflow (a 6-hour job is plenty), or on the user's laptop, once |
 
-**M1 is downloaded and used as the intermediate aggregation step, but not stored.** The learning layer
-reads only the 15m and 1h frames — the tuner backtests at the entry timeframe and the ML features are
-built from the same pair (`features.py` needs ≥60 entry candles and ≥70 HTF candles). `--keep-m1`
-remains available on the downloader so it stays possible without paying for it by default.
+**M1 is downloaded and used as the intermediate aggregation step, but not stored.** Nothing in the
+learning layer reads M1: the tuner backtests at the entry timeframe and the ML features are built
+from the 15m/1h pair (`features.py` needs ≥60 entry candles and ≥70 HTF candles). The 1h frame is
+**never stored separately** — it is always resampled from the merged 15m, so the two timeframes
+agree by construction.
 
-**Basis alignment:** Yahoo serves **mid** prices, Dukascopy serves **bid** prices. Seeding a year of
-Dukascopy behind 60 days of Yahoo would put a ~0.5-pip basis jump at the seam. When a Dukascopy
-history exists, the seeder computes the **median difference between the two series over their
-overlap** and shifts the Dukascopy history by it, so the join is continuous and the tuner's ATR and
-feature calculations are not distorted by one artificial jump.
+**Why the deep history is merged into the archive rather than kept beside it:** `load_frames`
+prefers the archive whenever it spans ≥ `min_archive_days`, and only falls back to a `history:` file
+otherwise. Once the Yahoo seed fills the archive, a separate deep-history file would simply **never
+be read** — the tuner would keep seeing 59 days and the whole download would be wasted. So the deep
+history has to *become* the archive.
+
+**The merge, in one place, always in the same order**, with a fixed priority per source:
+**Yahoo > Dukascopy > whatever the archive already holds.** So:
+
+- the most recent 60 days are always Yahoo's mid prices — the same prices the live pipeline trades
+  on;
+- the year behind them is the basis-aligned Dukascopy series;
+- and bars the archive holds that neither source covers (live-appended bars that have aged out of
+  Yahoo's 60-day window) are **kept, not discarded** — the archive never shrinks.
+
+The result is deterministic and idempotent no matter which order the user runs the bootstrap and the
+worker, and re-running it changes nothing.
+
+**Basis alignment:** Yahoo serves **mid** prices, Dukascopy serves **bid** prices. Merging a year of
+Dukascopy behind 60 days of Yahoo would put a ~0.5-pip basis jump at the seam. The seeder computes
+the **median difference between the two series over their overlap** and shifts the Dukascopy history
+by it — the merged series is on one price scale, so the tuner's ATR and feature calculations are not
+distorted by one artificial jump.
+
+That offset is a **calibration constant, computed once and persisted** (`data/history/{SYM}_basis.json`)
+rather than recomputed on every run. A recomputed offset would rewrite the archive's older bars every
+day, so the history would silently change under the tuner; a frozen one keeps the backtest corpus
+stable. If the bootstrap is re-run with fresh data, the offset is recomputed then.
+
+**Columns:** the merge normalises both sources to the archive's existing column set (`open, high,
+low, close`, plus `volume` if the live provider supplies it), so a Dukascopy file with a volume
+column cannot corrupt the archive's schema.
+
+**A cost bug this exposes, and fixes.** The archive stores OHLC only — it deliberately strips
+invented bid/ask quotes — so `load_frames` returns frames with no `bid_close`/`ask_close`. The
+`SpreadFilter` then does nothing ("no bid/ask data (e.g. mid-only history): nothing to check") and
+`scale_spread`'s 2× cost stress has no spread to widen. A tuner evaluation over archive frames would
+be a **zero-cost backtest**: systematically optimistic, with the tuner's cost guard silently vacuous.
+
+The fix mirrors the history-file path: **when archive frames lack real bid/ask, `load_frames` applies
+`add_synthetic_spread(frame, spec, learning.spread_pips)`** — a constant 1.0-pip spread, the same
+assumption the rest of the codebase already makes for mid-only history. When the archive *does* carry
+real bid/ask (OANDA), nothing is added and real spreads are used. The 2× cost stress then measures
+something real: how many trades survive a doubled spread.
 
 ---
 
@@ -362,8 +444,8 @@ happens.
 | Limit | Enforcement | What changes |
 |---|---|---|
 | `risk_per_trade_pct: 0.5` | Sizing + exposure | Becomes the input to position sizing (§6.4) and to the exposure rule. |
-| `max_net_currency_exposure_pct: 1.5` | New rule `MaxCurrencyExposure` | `PortfolioState` gains `net_currency_exposure: dict[str, float]`. Each open signal contributes +base / −quote notional; the rule caps each currency's absolute exposure at 1.5% of equity. Three long EUR trades block a fourth. |
-| `cooldown_candles: 4` | New rule `Cooldown` | `PortfolioState` gains `last_signal_at: dict[(symbol, strategy), datetime]`. A pair cannot produce a new signal within 4 candles (60 min) of its last one. |
+| `max_net_currency_exposure_pct: 1.5` | New rule `MaxCurrencyExposure` | `PortfolioState` gains `net_currency_exposure: dict[str, float]`. **Exposure is measured in account-currency *risk*, not notional** — at a $100 balance the notional is ~1,000× equity, so a notional-percentage cap would block every trade. Each open signal contributes its risk-to-stop to its **base** currency (+) and to its **quote** currency (−), so two different pairs that are both long the same currency net out. The rule caps each currency's net exposure at 1.5% of equity — 3 × `risk_per_trade_pct` — so three long EUR trades block a fourth. |
+| `cooldown_candles: 4` | New rule `Cooldown` | `PortfolioState` gains `last_signal_at: dict[(symbol, strategy), datetime]`. The same **strategy on the same pair** cannot produce a new signal within 4 candles (60 min) of its last one. |
 | `max_stop_distance_atr: 4` | New `risk/limits.py`, checked **before** the risk chain | This one is *not* a portfolio rule — ATR belongs to the symbol's candles, not the account. It is a signal-level limit: `stop_distance ≤ 4 × ATR(14)`, computed from the same frame the strategy just used. |
 
 `PortfolioState` stays the single object the rules see; two fields are added. `risk/limits.py` is a
@@ -425,7 +507,8 @@ Every number needed to act, plus the two that matter for honesty: the bar's clos
 ### 6.6 Noise control across 17 symbols
 
 `max_open_signals` (3 → **5**) caps concurrent alerts: a sixth signal is rejected while five are
-open. The new `cooldown_candles` rule stops the same pair from repeating every 15 minutes.
+open. The new `cooldown_candles` rule stops the same strategy on the same pair from repeating every
+15 minutes.
 
 **Shadow mode needs a heartbeat too**, or a silent bot looks broken. A daily summary lands once a
 day:
@@ -469,10 +552,10 @@ filter on the log formatter.
 
 | File | Change |
 |---|---|
-| `config/symbols.yaml` | 17 symbols (Tier A 8 / Tier B 9); **remove `XAU_USD`**; `fallback_providers: [twelvedata, oanda]`; **+ `max_bar_lag_bars: 2`** |
+| `config/symbols.yaml` | 17 symbols (Tier A 6 / Tier B 11); **remove `XAU_USD`**; `fallback_providers: [twelvedata, oanda]`; **+ `max_bar_lag_bars: 2`** |
 | `config/strategies.yaml` | `enabled: true`, `mode: shadow` for both strategies |
 | `config/risk.yaml` | **+ `account_currency: USD`**, **+ `lot_step_units: 1000`**, **+ `equity_env`/`equity_fallback: 100`**; `max_open_signals: 3 → 5` |
-| `config/learning.yaml` | `min_archive_days: 60 → 45`; **+ `history:`** pointing at the Dukascopy seed; **+ weekly cycle schedule** |
+| `config/learning.yaml` | `min_archive_days: 60 → 45`; **+ weekly cycle schedule** (day of week + UTC hour). The `history:` block stays unset — the archive is the source of truth (§5.5) |
 | `config/settings.yaml` | unchanged except a comment that `mode: signal_only` is permanent |
 
 ---
@@ -499,7 +582,7 @@ run.
 | Phase | When | Cost | Contents |
 |---|---|---|---|
 | **Daily** | End of every worker run | milliseconds (DB queries only) | L1 analytics → demotions/blocks/restores; health check |
-| **Weekly** | Saturdays, after the daily phase | minutes | L2 tuner + L3 ML training |
+| **Weekly** | Saturdays (UTC), after the daily phase | minutes | L2 tuner + L3 ML training |
 
 **Saturday is deliberate**: the forex week runs Sun 21:00 UTC → Fri 21:00 UTC, so Saturday is the one
 window where extended computation cannot cost a bar.
@@ -516,10 +599,14 @@ at the coarsest level first and refines to symbol/session level as evidence buil
 
 **L2 tuner** needs price frames:
 
-| Symbol | Seeded 15m depth | Walk-forward train/test | Test-window trades |
+| Symbol | Archive 15m depth | Walk-forward train/test | Test-window trades |
 |---|---|---|---|
-| EUR_USD (the `tune_symbol`) | **365 days** (Dukascopy → M1 → 15m/1h) | 255d / 110d | comfortably ≥ 30 → tuning **works from week one** |
-| The other 16 | ~59 days (Yahoo, one request each) | 41d / 18d | thinner; often below `min_trades: 30` → the tuner skips until the live archive grows |
+| EUR_USD (the `tune_symbol`) | **365 days** (Dukascopy 1 yr, basis-aligned, with Yahoo's 60 d written over the top) | 255d / 110d | comfortably ≥ 30 → tuning **works from week one** |
+| The other 16 | ~59 days (Yahoo 60 d, one request each) | 41d / 18d | thinner; often below `min_trades: 30` → the tuner skips until the live archive grows |
+
+Both frames the tuner needs — 15m and 1h — come from the *same* merged 15m archive (the 1h is
+resampled from it), so the two timeframes cannot disagree. And both carry a modelled 1.0-pip spread,
+so the tuner's cost stress measures something real (§5.5).
 
 The tuner demands, before it will propose anything: the challenger beats the champion by ≥ **0.05 avg
 R** on unseen data; parameters are stable within **±20%** across ≥ **60%** of the 40 trials; the
@@ -570,7 +657,7 @@ layer's honest job is to *stop them trading*, not to rescue them.
 |---|---|---|
 | `.github/workflows/worker.yml` | `workflow_dispatch` | `worker` (timeout 355) → `handoff` (`if: always()`) → dispatches the successor |
 | `.github/workflows/watchdog.yml` | `schedule: '*/6 * * * *'` | repairs a broken chain within 6 h |
-| `.github/workflows/bootstrap.yml` | `workflow_dispatch` | the one-off Dukascopy history download (up to 6 h) |
+| `.github/workflows/bootstrap.yml` | `workflow_dispatch` | the one-off Dukascopy history download (up to 6 h). It writes `data/history/*.csv` and saves them to the cache, so the next worker restores them and merges them into the archive |
 | `.github/workflows/ci.yml` | existing + a floor-deps job | keep ruff / mypy / pytest / selftest |
 
 Required permissions, declared explicitly (the default `GITHUB_TOKEN` is read-only):
@@ -603,8 +690,10 @@ The existing 443 tests keep passing, and these are added:
 | **Sizing** | `quote_to_account_rate` for account = quote / base / cross (USD **and** INR); `units_for_risk` at $100 equity; the 714-units case floored to the 1,000-unit lot step with the **actual** risk reported |
 | **Mode precedence** | A promotion beats the config; a learning-layer demotion still beats a promotion; a segment block still lowers a live strategy |
 | **Lag window** | A provider 15 minutes behind still yields a signal; a provider 45 minutes behind yields none; a repeated bar never produces a duplicate signal |
-| **Seeding** | The Yahoo 60-day seed produces an archive spanning ≥ 45 days; re-seeding is idempotent; the Dukascopy→Yahoo basis alignment removes the seam jump |
-| **Downloader** | Tick parsing against a saved fixture; tick → M1 → 15m/1h aggregation; a weekend produces a gap, not flat candles |
+| **Archive** | The 1h file is written and kept in step with the 15m file; only **closed** 1h bars are archived and a forming 1h bar is never written; the archive spans ≥ 45 days after the seed |
+| **Seeding** | Re-seeding is idempotent; the merge priority holds (Yahoo > Dukascopy > existing); Yahoo's 60 days win the top of the archive; the archive never shrinks; the basis offset is computed once and frozen, and it removes the seam jump |
+| **Cost model** | Archive frames without bid/ask get a modelled 1.0-pip spread; the spread filter is therefore active in a backtest; the 2× cost stress changes the trade count — it is not a silent no-op |
+| **Downloader** | Tick parsing against a saved fixture; tick → M1 → 15m aggregation; a weekend produces a gap, not flat candles |
 | **Handover** | Save → restore → the agent continues without duplicating a signal and without losing the Telegram offset, proposals, or kill switch |
 | **Workflows** | The YAML parses and declares the required permissions, the `previous_run` input, `if: always()` on the handoff, and the correct timeout |
 | **End-to-end** | A simulated week through the real pipeline → signals, resolved outcomes, a formatted Telegram message, a daily digest |
@@ -613,12 +702,12 @@ The existing 443 tests keep passing, and these are added:
 
 ## 11. Rollout
 
-1. **Fix the build** (pandas, `.env`, logging, config, all of the above) and the suite is green.
+1. **Phase 1 of §14 lands and the suite is green** on a fresh install.
 2. **The user creates the Telegram bot** — message [@BotFather](https://t.me/BotFather), copy the
    token, send it any message; the chat id is then read from the bot's updates. *Without this there
    are no alerts; the bot still runs and logs.*
-3. **The user initialises the repo** — `git init`, push to a **public** GitHub repo (free runner
-   minutes require public).
+3. **The user pushes the repo** — create a **public** GitHub repo and push `main` (free runner
+   minutes require a public repo). The local `git init` is already done.
 4. **The user adds the secrets** — the three required ones above.
 5. **The user triggers the first run** from the Actions tab. It seeds the archive, starts trading in
    shadow, and writes its first state.
@@ -649,14 +738,17 @@ extended rather than replaced.
 | `.github/workflows/bootstrap.yml` | **new** — one-off history download |
 | `src/tradingagent/engine/commands.py` | **+ `/live`** and its help entry |
 | `src/tradingagent/learning/overrides.py` | **+ `modes` map**, `promote_strategy`, `demote_to_shadow` |
-| `src/tradingagent/wiring.py` | overrides now drive **enabled** and **mode**, not only params |
-| `src/tradingagent/pipeline/orchestrator.py` | the lag window; `risk/limits.py` check |
+| `src/tradingagent/wiring.py` | overrides now drive **enabled** and **mode**, not only params; the Twelve Data daily budget 700 → **780** (its documented cap is 800) |
+| `src/tradingagent/pipeline/orchestrator.py` | the lag window; the 1h archive maintenance; the `risk/limits.py` check |
 | `src/tradingagent/risk/state.py`, `rules.py` | **+ `MaxCurrencyExposure`**, **+ `Cooldown`**; `PortfolioState` gains two fields |
 | `src/tradingagent/risk/limits.py` | **new** — the ATR-bounded stop check |
 | `src/tradingagent/fx/sizing.py` | becomes live: used by the message builder and the exposure rule |
-| `src/tradingagent/notify/` (message builder) | the new signal format, sizing, digest |
-| `src/tradingagent/download/history.py` | **new** — the Dukascopy tick downloader |
-| `src/tradingagent/data/seed.py` | **new** — archive seeding and basis alignment |
+| `src/tradingagent/adapters/notify/formatting.py` | the new signal format, sizing, digest |
+| `src/tradingagent/adapters/storage/candle_archive.py` | **+ `seed`** (merge/backfill) and the 1h maintenance |
+| `src/tradingagent/adapters/data/seed.py` | **new** — the Yahoo seed, the Dukascopy merge, the basis alignment |
+| `src/tradingagent/adapters/data/dukascopy_history.py` | **new** — the tick downloader and the tick → M1 → 15m aggregation |
+| `src/tradingagent/learning/jobs.py` | the daily/weekly cycle schedule; `load_frames` applies a modelled spread to archive frames |
+| `src/tradingagent/cli.py` | **+ `seed`**, **+ `download-history`**, `run --max-minutes` |
 | `src/tradingagent/config/env.py` | **new** — the `.env` loader |
 | `src/tradingagent/utils/logging.py` | **new** — handlers and secret masking |
 | `src/tradingagent/engine/scheduler.py` | `run_loop` gains a deadline |
@@ -664,3 +756,20 @@ extended rather than replaced.
 | `pyproject.toml` | pandas/numpy pins |
 | `config/*.yaml` | the changes in §7.4 |
 | `README.md`, `docs/RUNBOOK.md`, `docs/PROGRESS.md`, `docs/PLAN.md`, `docs/LEARNING.md` | updated to match reality |
+
+---
+
+## 14. Phase order
+
+The work is one deliverable, but it lands as six independent increments, each of which leaves the
+agent working. The implementation plan follows this order, and each phase is separately testable and
+separately rollback-able.
+
+| Phase | Lands | Gate |
+|---|---|---|
+| **1 — Build** | The pandas fix (code **and** pin) + the floor-deps CI job; the `.env` loader; logging with secret masking | The suite is green on a fresh install, on pandas 2.2 *and* pandas 2.3 |
+| **2 — Data** | The 17-symbol universe; the lag window; the archive seed, merge and 1h maintenance; the Dukascopy downloader; the modelled spread on archive frames | The archive spans ≥ 45 days with both timeframes, and a tuner evaluation costs a real spread |
+| **3 — Signals & risk** | `/live`; the four dead risk limits; `fx/sizing.py` wired to the account equity; the new message format and the daily digest | A `/live on` flips a strategy within seconds, and the message carries a size |
+| **4 — Learning on the clock** | The daily and weekly cycles inside the worker; the idempotency markers; the approval round-trip across handovers | A simulated week produces a digest, resolved outcomes and a proposal |
+| **5 — Deployment** | The three workflow files; the state manifest; the handover protocol; the watchdog | A handover preserves the DB, the proposals, the offset and the kill switch |
+| **6 — Docs** | README, RUNBOOK, PROGRESS, PLAN, LEARNING | Every claim in the docs matches the code |
