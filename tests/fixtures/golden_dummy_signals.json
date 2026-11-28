@@ -1,0 +1,250 @@
+[
+ {
+  "timestamp": "2024-01-02T08:30:00+00:00",
+  "side": "BUY",
+  "entry": 1.100742,
+  "stop_loss": 1.099,
+  "take_profit": 1.104226,
+  "id": "4ccad1d65b343a77"
+ },
+ {
+  "timestamp": "2024-01-02T08:45:00+00:00",
+  "side": "BUY",
+  "entry": 1.101438,
+  "stop_loss": 1.099742,
+  "take_profit": 1.10483,
+  "id": "e382b16f424d7c35"
+ },
+ {
+  "timestamp": "2024-01-02T09:00:00+00:00",
+  "side": "BUY",
+  "entry": 1.102045,
+  "stop_loss": 1.100438,
+  "take_profit": 1.105259,
+  "id": "14fb9e63f344ac4e"
+ },
+ {
+  "timestamp": "2024-01-02T09:15:00+00:00",
+  "side": "BUY",
+  "entry": 1.102524,
+  "stop_loss": 1.101045,
+  "take_profit": 1.105482,
+  "id": "f7906ff065031e9a"
+ },
+ {
+  "timestamp": "2024-01-02T09:30:00+00:00",
+  "side": "BUY",
+  "entry": 1.102847,
+  "stop_loss": 1.101524,
+  "take_profit": 1.105493,
+  "id": "ac07314aa6b5f18f"
+ },
+ {
+  "timestamp": "2024-01-02T09:45:00+00:00",
+  "side": "BUY",
+  "entry": 1.102992,
+  "stop_loss": 1.101847,
+  "take_profit": 1.105282,
+  "id": "8a6024555ef29c9c"
+ },
+ {
+  "timestamp": "2024-01-02T13:15:00+00:00",
+  "side": "BUY",
+  "entry": 1.097123,
+  "stop_loss": 1.096002,
+  "take_profit": 1.099365,
+  "id": "e9b5b7848697a5ca"
+ },
+ {
+  "timestamp": "2024-01-02T13:30:00+00:00",
+  "side": "BUY",
+  "entry": 1.097423,
+  "stop_loss": 1.096123,
+  "take_profit": 1.100023,
+  "id": "8e758549289870f0"
+ },
+ {
+  "timestamp": "2024-01-02T13:45:00+00:00",
+  "side": "BUY",
+  "entry": 1.097883,
+  "stop_loss": 1.096423,
+  "take_profit": 1.100803,
+  "id": "b4c0de0bd9f95468"
+ },
+ {
+  "timestamp": "2024-01-02T14:00:00+00:00",
+  "side": "BUY",
+  "entry": 1.098475,
+  "stop_loss": 1.096883,
+  "take_profit": 1.101659,
+  "id": "8f309385f6ae59d1"
+ },
+ {
+  "timestamp": "2024-01-02T14:15:00+00:00",
+  "side": "BUY",
+  "entry": 1.099162,
+  "stop_loss": 1.097475,
+  "take_profit": 1.102536,
+  "id": "2c9fd91c1afe9fc5"
+ },
+ {
+  "timestamp": "2024-01-02T14:30:00+00:00",
+  "side": "BUY",
+  "entry": 1.0999,
+  "stop_loss": 1.098162,
+  "take_profit": 1.103376,
+  "id": "3e621b071d1665cb"
+ },
+ {
+  "timestamp": "2024-01-02T14:45:00+00:00",
+  "side": "BUY",
+  "entry": 1.100645,
+  "stop_loss": 1.0989,
+  "take_profit": 1.104135,
+  "id": "3e5bae594f8f4e56"
+ },
+ {
+  "timestamp": "2024-01-02T15:00:00+00:00",
+  "side": "BUY",
+  "entry": 1.10135,
+  "stop_loss": 1.099645,
+  "take_profit": 1.10476,
+  "id": "f3d7041286ea9394"
+ },
+ {
+  "timestamp": "2024-01-02T15:15:00+00:00",
+  "side": "BUY",
+  "entry": 1.101971,
+  "stop_loss": 1.10035,
+  "take_profit": 1.105213,
+  "id": "d1739a2d5ca6be98"
+ },
+ {
+  "timestamp": "2024-01-02T15:30:00+00:00",
+  "side": "BUY",
+  "entry": 1.102469,
+  "stop_loss": 1.100971,
+  "take_profit": 1.105465,
+  "id": "2d1fc1b24033bf75"
+ },
+ {
+  "timestamp": "2024-01-02T15:45:00+00:00",
+  "side": "BUY",
+  "entry": 1.102814,
+  "stop_loss": 1.101469,
+  "take_profit": 1.105504,
+  "id": "272df79fc22fc159"
+ },
+ {
+  "timestamp": "2024-01-02T16:00:00+00:00",
+  "side": "BUY",
+  "entry": 1.102984,
+  "stop_loss": 1.101814,
+  "take_profit": 1.105324,
+  "id": "4ca6928f00596c0a"
+ },
+ {
+  "timestamp": "2024-01-02T19:30:00+00:00",
+  "side": "BUY",
+  "entry": 1.097097,
+  "stop_loss": 1.096,
+  "take_profit": 1.099291,
+  "id": "155d9304cc2d446e"
+ },
+ {
+  "timestamp": "2024-01-02T19:45:00+00:00",
+  "side": "BUY",
+  "entry": 1.097374,
+  "stop_loss": 1.096097,
+  "take_profit": 1.099928,
+  "id": "7eb23611a3927d2d"
+ },
+ {
+  "timestamp": "2024-01-02T20:00:00+00:00",
+  "side": "BUY",
+  "entry": 1.097814,
+  "stop_loss": 1.096374,
+  "take_profit": 1.100694,
+  "id": "786e7a23ca6a4c82"
+ },
+ {
+  "timestamp": "2024-01-02T20:15:00+00:00",
+  "side": "BUY",
+  "entry": 1.09839,
+  "stop_loss": 1.096814,
+  "take_profit": 1.101542,
+  "id": "105e2842f2b2454e"
+ },
+ {
+  "timestamp": "2024-01-02T20:30:00+00:00",
+  "side": "BUY",
+  "entry": 1.099067,
+  "stop_loss": 1.09739,
+  "take_profit": 1.102421,
+  "id": "2c5b2c2414d6087c"
+ },
+ {
+  "timestamp": "2024-01-02T20:45:00+00:00",
+  "side": "BUY",
+  "entry": 1.099801,
+  "stop_loss": 1.098067,
+  "take_profit": 1.103269,
+  "id": "56ee15d21bb3d78c"
+ },
+ {
+  "timestamp": "2024-01-02T21:00:00+00:00",
+  "side": "BUY",
+  "entry": 1.100548,
+  "stop_loss": 1.098801,
+  "take_profit": 1.104042,
+  "id": "c5db8a791714c72f"
+ },
+ {
+  "timestamp": "2024-01-02T21:15:00+00:00",
+  "side": "BUY",
+  "entry": 1.101261,
+  "stop_loss": 1.099548,
+  "take_profit": 1.104687,
+  "id": "8a67bf0425af9866"
+ },
+ {
+  "timestamp": "2024-01-02T21:30:00+00:00",
+  "side": "BUY",
+  "entry": 1.101895,
+  "stop_loss": 1.100261,
+  "take_profit": 1.105163,
+  "id": "5127bf12684e7103"
+ },
+ {
+  "timestamp": "2024-01-02T21:45:00+00:00",
+  "side": "BUY",
+  "entry": 1.102411,
+  "stop_loss": 1.100895,
+  "take_profit": 1.105443,
+  "id": "0908ee619e8ccfcd"
+ },
+ {
+  "timestamp": "2024-01-02T22:00:00+00:00",
+  "side": "BUY",
+  "entry": 1.102778,
+  "stop_loss": 1.101411,
+  "take_profit": 1.105512,
+  "id": "7b662b1c9db1a4a6"
+ },
+ {
+  "timestamp": "2024-01-02T22:15:00+00:00",
+  "side": "BUY",
+  "entry": 1.102972,
+  "stop_loss": 1.101778,
+  "take_profit": 1.10536,
+  "id": "ed63c1f3025706ae"
+ },
+ {
+  "timestamp": "2024-01-02T22:30:00+00:00",
+  "side": "BUY",
+  "entry": 1.102981,
+  "stop_loss": 1.101972,
+  "take_profit": 1.104999,
+  "id": "f087a6544c9df516"
+ }
+]

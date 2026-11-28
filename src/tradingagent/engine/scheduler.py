@@ -1,0 +1,110 @@
+"""Candle scheduling: decide which candle closes are due, and loop on them.
+
+Only the LATEST due close per (symbol, timeframe) is processed. After downtime we never replay
+missed candles as if they were fresh: stale signals are worse than none.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta
+
+from tradingagent.domain.events import CandleClosed
+from tradingagent.domain.models import Signal
+from tradingagent.pipeline.orchestrator import Deps, on_candle_closed
+from tradingagent.ports import Clock
+from tradingagent.utils.timeutils import ensure_utc, timeframe_to_timedelta
+
+logger = logging.getLogger(__name__)
+_DAY = 86400
+
+
+def floor_to_boundary(moment: datetime, timeframe: str) -> datetime:
+    """Latest candle boundary at or before `moment` (candles align to UTC midnight)."""
+    step = int(timeframe_to_timedelta(timeframe).total_seconds())
+    if _DAY % step != 0:
+        raise ValueError(f"timeframe {timeframe!r} does not divide a day")
+    moment = ensure_utc(moment)
+    seconds = int(moment.timestamp())
+    return datetime.fromtimestamp(seconds - seconds % step, tz=moment.tzinfo)
+
+
+def next_boundary(moment: datetime, timeframe: str) -> datetime:
+    return floor_to_boundary(moment, timeframe) + timeframe_to_timedelta(timeframe)
+
+
+class CandleScheduler:
+    def __init__(
+        self, symbols: Sequence[str], timeframes: Sequence[str], delay_seconds: int = 5
+    ) -> None:
+        if delay_seconds < 0:
+            raise ValueError("delay_seconds must be >= 0")
+        self.pairs = [(s, tf) for s in symbols for tf in timeframes]
+        self.delay = timedelta(seconds=delay_seconds)
+        self._last_done: dict[tuple[str, str], datetime] = {}
+
+    def due(self, now: datetime) -> list[CandleClosed]:
+        """Candle closes whose boundary passed at least `delay` ago and were not handled yet."""
+        events = []
+        for symbol, timeframe in self.pairs:
+            boundary = floor_to_boundary(ensure_utc(now) - self.delay, timeframe)
+            last = self._last_done.get((symbol, timeframe))
+            if last is None or boundary > last:
+                events.append(CandleClosed(at=boundary, symbol=symbol, timeframe=timeframe))
+        return events
+
+    def mark_done(self, event: CandleClosed) -> None:
+        self._last_done[(event.symbol, event.timeframe)] = event.at
+
+    def seconds_until_next(self, now: datetime) -> float:
+        soonest = min(next_boundary(now, tf) for _, tf in self.pairs) + self.delay
+        return max(0.0, (soonest - ensure_utc(now)).total_seconds())
+
+
+def run_once(deps: Deps, scheduler: CandleScheduler, now: datetime | None = None) -> list[Signal]:
+    signals: list[Signal] = []
+    for event in scheduler.due(now or deps.clock.now()):
+        signals.extend(on_candle_closed(event, deps))
+        scheduler.mark_done(event)
+    return signals
+
+
+def run_loop(
+    deps: Deps,
+    scheduler: CandleScheduler,
+    *,
+    clock: Clock,
+    sleep: Callable[[float], None],
+    heartbeat: Callable[[], object] | None = None,
+    refresh: Callable[[], object] | None = None,
+    max_iterations: int | None = None,
+    poll_seconds: float = 10.0,
+    heartbeat_interval: float = 300.0,
+) -> None:
+    """Run forever (or `max_iterations` times).
+
+    Each pass: process due candles, run `refresh` (reload learning overrides, handle Telegram
+    commands), ping the heartbeat at most every `heartbeat_interval` seconds, then sleep at most
+    `poll_seconds` so commands are answered within seconds while candles stay on schedule.
+    """
+    iteration = 0
+    last_beat: datetime | None = None
+    while max_iterations is None or iteration < max_iterations:
+        iteration += 1
+        try:
+            run_once(deps, scheduler, clock.now())
+        except Exception:  # the pipeline contains its own errors; this is the last line of defence
+            logger.exception("unexpected error in run loop")
+        if refresh is not None:
+            try:
+                refresh()
+            except Exception:
+                logger.exception("refresh failed")
+        now = clock.now()
+        if heartbeat is not None and (
+            last_beat is None or (now - last_beat).total_seconds() >= heartbeat_interval
+        ):
+            heartbeat()
+            last_beat = now
+        sleep(min(scheduler.seconds_until_next(clock.now()), poll_seconds))

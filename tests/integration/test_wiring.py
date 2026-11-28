@@ -1,0 +1,118 @@
+from pathlib import Path
+
+import pytest
+
+from tests.unit.test_adapters_http import fake_get
+from tradingagent import cli
+from tradingagent.adapters.clock import FakeClock
+from tradingagent.adapters.notify.console import ConsoleNotifier
+from tradingagent.adapters.notify.telegram import TelegramNotifier
+from tradingagent.config.loader import load_config
+from tradingagent.domain.errors import ConfigError
+from tradingagent.engine.scheduler import run_once
+from tradingagent.filters.fx_filters import HolidayFilter, NewsFilter, RolloverFilter
+from tradingagent.wiring import build_live
+
+REAL_CONFIG = Path(__file__).resolve().parents[2] / "config"
+
+
+def make_config(
+    tmp_path: Path,
+    *,
+    provider="oanda",
+    mode="signal_only",
+    strategy_mode="shadow",
+    enabled=True,
+    params="",
+) -> Path:
+    d = tmp_path / "cfg"
+    d.mkdir()
+    for name in ("risk.yaml",):
+        (d / name).write_text((REAL_CONFIG / name).read_text())
+    (d / "settings.yaml").write_text(f"mode: {mode}\n")
+    symbols = (
+        "forex:\n  enabled: true\n"
+        f"  provider: {provider}\n  symbols: ['EUR_USD']\n  timeframes: ['15m']\n"
+    )
+    (d / "symbols.yaml").write_text(symbols)
+    strategies = (
+        "trend_pullback:\n"
+        f"  enabled: {str(enabled).lower()}\n  mode: '{strategy_mode}'\n  version: '1.2.3'\n"
+        f"  sessions: ['london']\n  params:\n    ema_trend: 50\n{params}"
+    )
+    (d / "strategies.yaml").write_text(strategies)
+    return d
+
+
+ENV = {"OANDA_API_KEY": "key", "HEALTHCHECK_URL": "https://hc.example/ping"}
+
+
+def build(tmp_path: Path, cfg: Path, env=None, **kw):
+    clock = FakeClock(
+        __import__("datetime").datetime(2024, 1, 2, 10, 7, tzinfo=__import__("datetime").UTC)
+    )
+    return build_live(
+        load_config(cfg),
+        cfg,
+        env if env is not None else ENV,
+        db_path=tmp_path / "db" / "a.db",
+        clock=clock,
+        http_get=fake_get([], clock),
+        **kw,
+    ), clock
+
+
+def test_builds_everything_from_config(tmp_path: Path) -> None:
+    setup, _ = build(tmp_path, make_config(tmp_path))
+    deps = setup.deps
+    (active,) = deps.strategies
+    assert active.mode == "shadow" and active.strategy.version == "1.2.3"
+    assert active.strategy.sessions == ("london",) and active.strategy.ema_trend == 50  # type: ignore[attr-defined]
+    kinds = {type(f) for f in deps.filters._filters}
+    assert kinds == {RolloverFilter, HolidayFilter, NewsFilter}
+    assert deps.calendar is not None and isinstance(deps.notify, ConsoleNotifier)
+    assert setup.scheduler.pairs == [("EUR_USD", "15m")]
+    assert setup.heartbeat_url == "https://hc.example/ping"
+    assert str(deps.kill_switch._flag_file).endswith("KILL_SWITCH")
+
+
+def test_telegram_is_used_when_configured(tmp_path: Path) -> None:
+    env = {**ENV, "TELEGRAM_BOT_TOKEN": "t", "TELEGRAM_CHAT_ID": "1"}
+    setup, _ = build(tmp_path, make_config(tmp_path), env)
+    assert isinstance(setup.deps.notify, TelegramNotifier)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "env", "message"),
+    [
+        ({"mode": "paper"}, ENV, "Phase 9"),
+        ({"provider": "replay"}, ENV, "cannot run live"),
+        ({}, {}, "OANDA_API_KEY"),
+        ({"enabled": False}, ENV, "no strategy is enabled"),
+        ({"params": "    not_a_param: 1\n"}, ENV, "could not be created"),
+    ],
+)
+def test_unsafe_or_incomplete_setups_are_refused(tmp_path: Path, kwargs, env, message) -> None:
+    with pytest.raises(ConfigError, match=message):
+        build(tmp_path, make_config(tmp_path, **kwargs), env)
+
+
+def test_a_live_pass_runs_and_persists_events(tmp_path: Path) -> None:
+    setup, clock = build(tmp_path, make_config(tmp_path))
+    run_once(setup.deps, setup.scheduler, clock.now())
+    assert setup.deps.store.count_events("CandleClosed") == 1  # type: ignore[attr-defined]
+    assert run_once(setup.deps, setup.scheduler, clock.now()) == []  # same candle: not repeated
+    assert setup.deps.store.count_events("CandleClosed") == 1  # type: ignore[attr-defined]
+
+
+def test_cli_run_refuses_to_start_until_a_strategy_is_enabled(tmp_path: Path, capsys) -> None:
+    assert cli.main(["run", "--once", "--db", str(tmp_path / "x.db")]) == 2
+    assert "no strategy is enabled" in capsys.readouterr().out
+
+
+def test_kill_switch_file_pauses_a_live_setup(tmp_path: Path) -> None:
+    setup, clock = build(tmp_path, make_config(tmp_path))
+    (tmp_path / "db" / "KILL_SWITCH").touch()
+    assert run_once(setup.deps, setup.scheduler, clock.now()) == []
+    assert setup.deps.kill_switch.engaged()
+    assert setup.deps.store.count_events("SignalSuppressed") == 1  # type: ignore[attr-defined]

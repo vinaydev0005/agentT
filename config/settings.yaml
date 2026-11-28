@@ -1,0 +1,3 @@
+mode: signal_only        # signal_only | paper | live_manual | live_auto
+timezone: UTC
+selftest_on_start: true

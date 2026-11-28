@@ -1,0 +1,16 @@
+forex:
+  enabled: true
+  # Real-time source. yahoo = no account/key (unofficial); twelvedata = free key (official);
+  # oanda = practice account (real bid/ask). First entry is preferred, the rest are fallbacks.
+  provider: yahoo
+  fallback_providers: []      # e.g. [twelvedata]  (needs TWELVEDATA_API_KEY)
+  assumed_spread_pips: 1.0    # used for sources that only give mid prices (yahoo, twelvedata)
+  symbols: ["EUR_USD", "GBP_USD", "USD_JPY", "AUD_USD", "XAU_USD"]
+  timeframes: ["15m"]          # entry timeframes; the 1h trend filter is fetched automatically
+  price_components: "BA"
+  rollover_blackout_minutes: [-15, 30]
+crypto:
+  enabled: false              # Phase 8
+  provider: ccxt
+  symbols: ["BTC/USDT", "ETH/USDT"]
+  timeframes: ["15m", "1h"]

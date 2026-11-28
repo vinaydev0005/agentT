@@ -1,0 +1,34 @@
+# Learning layer (Phase 6-7). Runs weekly via `tradingagent learn`; everything that could change live
+# behaviour beyond a demotion needs your approval (/approve <id> in Telegram or `tradingagent approve`).
+enabled: true
+auto_apply_restrictions: true       # automatically move significantly losing strategies/segments to shadow
+min_trades_per_segment: 100         # never act on fewer resolved signals than this
+alpha: 0.05                         # significance level (Bonferroni-corrected across segments)
+proposal_expiry_days: 14
+min_archive_days: 60                # use the agent's own candle archive once it spans this many days
+train_fraction: 0.7                 # tuning: first 70% of history trains, last 30% tests
+spread_pips: 1.0                    # assumed spread when only mid-price history files are available
+slippage_pips: 0.0
+tune_symbol: EUR_USD
+# Optional history files (M1) for learning before the archive has grown. Example:
+# history:
+#   EUR_USD: {path: data/EURUSD_M1.csv, format: histdata}
+tuner:
+  max_trials: 40
+  min_trades: 30
+  improvement_margin: 0.05          # challenger must beat the champion on unseen data by this (avg R)
+  stability_pct: 0.2
+  stability_min_share: 0.6
+  cost_multiplier: 2.0
+  min_dsr: 0.9
+  bounds:                           # the ONLY parameters learning may change, and their ranges
+    trend_pullback:
+      rsi_pullback_level: [35.0, 45.0]
+      sl_atr_mult: [1.2, 2.0]
+      tp_atr_mult: [2.0, 4.0]
+ml:
+  enabled: true
+  strategy: trend_pullback
+  min_samples: 300
+  shadow_days: 28
+  shadow_min_signals: 100

@@ -1,0 +1,27 @@
+# Real strategies arrive in Week 2; trend_pullback stays off until it is implemented and tested.
+trend_pullback:
+  enabled: false
+  mode: "off"                 # off | shadow | live  (new strategies start in shadow)
+  version: "1.0.0"
+  sessions: ["london", "london_ny_overlap"]
+  params:
+    trend_tf: "1h"
+    ema_trend: 200
+    rsi_period: 14
+    rsi_pullback_level: 40
+    atr_period: 14
+    sl_atr_mult: 1.5
+    tp_atr_mult: 3.0
+    max_spread_pips: 1.5
+ema_adx:
+  enabled: false
+  mode: "off"
+  version: "1.0.0"
+  sessions: []
+  params:
+    fast: 20
+    slow: 50
+    adx_min: 20
+    sl_atr_mult: 1.5
+    tp_atr_mult: 3.0
+    max_spread_pips: 1.5
