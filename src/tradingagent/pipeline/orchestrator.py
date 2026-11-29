@@ -178,25 +178,17 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
     candles, problems = _fetch_closed(d, event.symbol, event.timeframe, event.at)
     if candles is not None and not problems:
         last_close = candles.index[-1].to_pydatetime() + timeframe_to_timedelta(event.timeframe)
-        if last_close < event.at:
-            problems.append(f"stale data: newest candle closed {last_close}, expected {event.at}")
-    if candles is None or problems:
-        if candles is None:
-            d.bus.publish(
-                ComponentError(at=event.at, component="data_provider", detail=problems[0])
-            )
-            _admin(d, f"Data provider failed for {event.symbol} {event.timeframe}: {problems[0]}")
-        else:
-            d.bus.publish(
-                DataRejected(
-                    at=event.at,
-                    symbol=event.symbol,
-                    timeframe=event.timeframe,
-                    problems=tuple(problems),
-                )
-            )
-            _admin(d, f"Data rejected for {event.symbol} {event.timeframe}: {problems}")
+        lag_bars = int((event.at - last_close).total_seconds() / timeframe_to_timedelta(event.timeframe).total_seconds())
+        if d.max_gap_bars is not None and lag_bars > d.max_gap_bars:
+            problems.append(f"stale data: newest candle closed {last_close}, expected {event.at} (lag {lag_bars} bars, max {d.max_gap_bars})")
+    if candles is None:
+        d.bus.publish(
+            ComponentError(at=event.at, component="data_provider", detail=problems[0])
+        )
+        _admin(d, f"Data provider failed for {event.symbol} {event.timeframe}: {problems[0]}")
         return approved
+    if problems:
+        logger.warning("Data issues for %s %s (proceeding anyway): %s", event.symbol, event.timeframe, "; ".join(problems))
 
     # open signals keep being tracked even while paused or filtered
     _resolve_open_signals(event, candles, d)

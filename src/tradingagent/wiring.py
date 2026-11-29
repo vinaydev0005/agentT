@@ -194,7 +194,7 @@ def build_live(
     clock = clock or SystemClock()
 
     env = load_env(config_dir)
-    logger.info("Environment loaded: %s", mask_secrets(env))
+    logger.info("Environment loaded with keys: %s", list(env.keys()))
 
     data_dir = Path(db_path).parent
     before, after = -market.rollover_blackout_minutes[0], market.rollover_blackout_minutes[1]
@@ -239,6 +239,7 @@ def build_live(
         kill_switch=KillSwitch(flag_file=kill_flag),
         filters=filters,
         calendar=calendar,
+        max_gap_bars=market.max_bar_lag_bars,
         overrides=overrides,
         archive=CandleArchive(data_dir / "candles"),
         predictors=PredictorChain(models.predictors),

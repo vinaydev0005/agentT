@@ -48,6 +48,7 @@ class MarketConfig(_Strict):
     fallback_providers: list[str] = Field(default_factory=list)
     assumed_spread_pips: float = Field(default=1.0, ge=0)  # for mid-price-only sources
     symbol_map: dict[str, str] = Field(default_factory=dict)  # Yahoo ticker overrides
+    max_bar_lag_bars: int = Field(default=2, ge=0)  # allow N bars lag before rejecting
 
     @field_validator("timeframes")
     @classmethod
