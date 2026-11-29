@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+logger = logging.getLogger(__name__)
+
 from tradingagent.adapters.clock import SystemClock
+from tradingagent.adapters.config.env_loader import load_env, mask_secrets
 from tradingagent.adapters.data.caching import CachingProvider
 from tradingagent.adapters.data.fallback import FallbackProvider
 from tradingagent.adapters.data.oanda_provider import OandaProvider
@@ -188,6 +192,9 @@ def build_live(
     if not market.enabled:
         raise ConfigError("forex is not enabled in symbols.yaml")
     clock = clock or SystemClock()
+
+    env = load_env(config_dir)
+    logger.info("Environment loaded: %s", mask_secrets(env))
 
     data_dir = Path(db_path).parent
     before, after = -market.rollover_blackout_minutes[0], market.rollover_blackout_minutes[1]

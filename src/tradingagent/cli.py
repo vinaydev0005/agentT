@@ -95,6 +95,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     import os
     import time
 
+    from tradingagent.adapters.config.env_loader import load_env
     from tradingagent.adapters.heartbeat import Heartbeat
     from tradingagent.config.loader import load_config
     from tradingagent.engine.scheduler import run_loop, run_once
@@ -109,7 +110,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
             print("Refusing to start: self-test failed.")
             return 1
     try:
-        setup = build_live(config, config_dir, os.environ, db_path=args.db)
+        env = load_env(config_dir)
+        setup = build_live(config, config_dir, env, db_path=args.db)
     except ConfigError as exc:
         print(f"Configuration problem: {exc}")
         return 2
