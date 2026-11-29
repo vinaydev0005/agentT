@@ -97,6 +97,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     from tradingagent.adapters.config.env_loader import load_env
     from tradingagent.adapters.heartbeat import Heartbeat
+    from tradingagent.adapters.logging.setup import setup_logging
     from tradingagent.config.loader import load_config
     from tradingagent.engine.scheduler import run_loop, run_once
     from tradingagent.wiring import build_live
@@ -111,6 +112,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             return 1
     try:
         env = load_env(config_dir)
+        setup_logging(env=env)
         setup = build_live(config, config_dir, env, db_path=args.db)
     except ConfigError as exc:
         print(f"Configuration problem: {exc}")
@@ -241,7 +243,15 @@ def _learning_setup(args: argparse.Namespace):  # type: ignore[no-untyped-def]
 
 def _cmd_learn(args: argparse.Namespace) -> int:
     """Run the learning cycle: analytics, health checks, tuning, ML training (see docs)."""
+    import os
+
+    from tradingagent.adapters.config.env_loader import load_env
+    from tradingagent.adapters.logging.setup import setup_logging
     from tradingagent.learning.jobs import run_learning_cycle
+
+    config_dir = Path(args.config_dir)
+    env = load_env(config_dir)
+    setup_logging(env=env)
 
     ctx = _learning_setup(args)
     if not ctx.learning.enabled:
