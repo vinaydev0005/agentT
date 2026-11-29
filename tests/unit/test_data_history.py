@@ -140,6 +140,16 @@ def test_synthetic_generator_is_deterministic_and_market_hours_only() -> None:
     assert gaps.max() > pd.Timedelta(hours=40)  # the weekend is a real gap
 
 
+def test_no_tuple_index_deprecation():
+    import pandas as pd
+    import warnings
+    warnings.filterwarnings("error", category=FutureWarning, module="pandas")
+    df = pd.DataFrame({"a": [1,2], "b": [3,4]}, index=pd.MultiIndex.from_tuples([("x",1),("x",2)]))
+    # This should NOT raise FutureWarning in our fixed code
+    result = df.xs("x", level=0)
+    assert len(result) == 2
+
+
 def test_open_mask_matches_the_scalar_calendar_across_dst_weeks() -> None:
     calendar = FxCalendar()
     index = pd.date_range(

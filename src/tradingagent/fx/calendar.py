@@ -53,7 +53,7 @@ class FxCalendar:
     def open_mask(self, index: pd.DatetimeIndex) -> np.ndarray:
         """Vectorized `is_market_open` for a UTC DatetimeIndex (used for bulk data)."""
         ny = index.tz_convert(NEW_YORK)
-        weekday = np.asarray(ny.weekday)
+        weekday = np.asarray(ny.day_of_week)
         seconds = np.asarray(ny.hour) * 3600 + np.asarray(ny.minute) * 60 + np.asarray(ny.second)
         cutoff = _ROLLOVER.hour * 3600
         return np.where(
