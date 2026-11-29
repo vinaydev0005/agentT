@@ -1,6 +1,8 @@
 def test_logging_redacts_secrets(capsys):
-    from tradingagent.adapters.logging.setup import setup_logging
     import logging
+
+    from tradingagent.adapters.logging.setup import setup_logging
+
     setup_logging(env={"TELEGRAM_BOT_TOKEN": "secret123", "PUBLIC": "value"})
     logger = logging.getLogger("test")
     logger.info("Token is TELEGRAM_BOT_TOKEN")

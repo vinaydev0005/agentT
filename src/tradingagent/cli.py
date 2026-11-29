@@ -92,7 +92,6 @@ def _cmd_backtest(args: argparse.Namespace) -> int:
 
 def _cmd_run(args: argparse.Namespace) -> int:
     """Run the live signal loop (needs a data provider; Telegram optional)."""
-    import os
     import time
 
     from tradingagent.adapters.config.env_loader import load_env
@@ -243,8 +242,6 @@ def _learning_setup(args: argparse.Namespace):  # type: ignore[no-untyped-def]
 
 def _cmd_learn(args: argparse.Namespace) -> int:
     """Run the learning cycle: analytics, health checks, tuning, ML training (see docs)."""
-    import os
-
     from tradingagent.adapters.config.env_loader import load_env
     from tradingagent.adapters.logging.setup import setup_logging
     from tradingagent.learning.jobs import run_learning_cycle

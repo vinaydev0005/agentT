@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import sys
-from typing import Mapping
+from collections.abc import Mapping
 
 from tradingagent.adapters.config.env_loader import mask_secrets
 
