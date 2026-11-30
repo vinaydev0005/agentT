@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pandas as pd
+import pytest
 
 from tradingagent.adapters.clock import FakeClock
 from tradingagent.adapters.data.replay_provider import ReplayProvider
@@ -54,6 +55,9 @@ def _make_env(candles: pd.DataFrame, max_gap_bars: int | None = 2) -> Deps:
         risk=RiskChain([MinRiskReward(1.5)]),
         kill_switch=KillSwitch(),
         max_gap_bars=max_gap_bars,
+        account_equity=100000.0,  # High equity for tests to avoid position sizing limits
+        account_currency="USD",
+        risk_per_trade_pct=0.5,
     )
 
 
@@ -70,8 +74,8 @@ def test_stale_data_within_tolerance_proceeds() -> None:
     assert signals[0].timestamp == last_close
 
 
-def test_stale_data_beyond_tolerance_logs_and_proceeds() -> None:
-    """Candles beyond max_gap_bars log a warning but still proceed (relaxed gate)."""
+def test_stale_data_beyond_tolerance_rejected() -> None:
+    """Candles beyond max_gap_bars are rejected (fail-closed): no signals emitted."""
     candles = _bullish_candles()
     last_close = candles.index[-1].to_pydatetime() + timeframe_to_timedelta(TIMEFRAME)
     # Event 3 bars after the latest closed candle: lag 3 > max_gap_bars=2.
@@ -79,8 +83,8 @@ def test_stale_data_beyond_tolerance_logs_and_proceeds() -> None:
     deps = _make_env(candles, max_gap_bars=2)
     event = CandleClosed(at=event_at, symbol=SYMBOL, timeframe=TIMEFRAME)
     signals = on_candle_closed(event, deps)
-    # Relaxed gate: data provider did not fail (candles not None), so processing proceeds.
-    assert len(signals) == 1
+    # Fail-closed: stale data rejected, no signals processed
+    assert signals == []
 
 
 def test_provider_failure_returns_empty() -> None:
@@ -98,6 +102,9 @@ def test_provider_failure_returns_empty() -> None:
         risk=RiskChain([MinRiskReward(1.5)]),
         kill_switch=KillSwitch(),
         max_gap_bars=None,
+        account_equity=100000.0,  # High equity for tests to avoid position sizing limits
+        account_currency="USD",
+        risk_per_trade_pct=0.5,
     )
     event_at = datetime(2024, 1, 2, 9, 0, tzinfo=UTC)
     event = CandleClosed(at=event_at, symbol=SYMBOL, timeframe=TIMEFRAME)
@@ -110,3 +117,24 @@ def test_max_bar_lag_bars_default_is_two() -> None:
 
     market = MarketConfig()
     assert market.max_bar_lag_bars == 2
+
+
+def test_a_small_account_is_sized_to_the_broker_minimum_and_reports_the_real_risk() -> None:
+    """A $100 account cannot afford the 0.5% budget on a 0.0060 stop: the broker's 1,000-unit
+    minimum applies, and the stored signal carries the risk it really has."""
+    candles = _bullish_candles()
+    deps = _make_env(candles)
+    deps.account_equity = 100.0
+    deps.risk_per_trade_pct = 0.5
+    last_close = candles.index[-1].to_pydatetime() + timeframe_to_timedelta(TIMEFRAME)
+    event = CandleClosed(at=last_close, symbol=SYMBOL, timeframe=TIMEFRAME)
+
+    (signal,) = on_candle_closed(event, deps)
+
+    assert signal.risk_distance == pytest.approx(0.0060)  # one candle range
+    assert signal.units == 1000  # the broker's 0.01-lot minimum
+    # the money the stop really costs: 1,000 units x 0.0060 = $6.00 of a $100 account
+    assert signal.risk_pct == pytest.approx(6.0)
+    assert signal.risk_pct > deps.risk_per_trade_pct  # truth, not the requested budget
+    assert deps.store.all_signals()[0].units == 1000
+    assert deps.store.all_signals()[0].risk_pct == pytest.approx(6.0)

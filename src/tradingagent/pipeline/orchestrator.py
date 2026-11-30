@@ -29,6 +29,13 @@ from tradingagent.domain.models import PortfolioState, Signal, StrategyContext
 from tradingagent.evaluation.outcome_tracker import resolve_signal
 from tradingagent.filters.chain import FilterChain
 from tradingagent.fx.calendar import FxCalendar
+from tradingagent.fx.pips import default_spec
+from tradingagent.fx.sizing import (
+    floor_to_lot_step,
+    quote_to_account_rate,
+    risk_for_units,
+    units_for_risk,
+)
 from tradingagent.guards.data_validator import validate_candles
 from tradingagent.guards.kill_switch import KillSwitch
 from tradingagent.learning.overrides import OverrideStore
@@ -37,6 +44,7 @@ from tradingagent.pipeline.execution import NoOpExecutionRouter
 from tradingagent.pipeline.predictors import PredictionContext, PredictorChain
 from tradingagent.ports import Clock, DataProvider, ExecutionRouter, Notifier, Store, Strategy
 from tradingagent.risk.chain import RiskChain
+from tradingagent.risk.limits import check_stop_distance_atr
 from tradingagent.risk.state import build_portfolio_state
 from tradingagent.utils.timeutils import drop_forming_candle, timeframe_to_timedelta
 
@@ -70,6 +78,11 @@ class Deps:
     slippage: float = 0.0
     overrides: OverrideStore | None = None
     archive: CandleArchive | None = None
+    account_equity: float = 100.0  # from GitHub Secret, default for tests
+    account_currency: str = "USD"  # from config
+    risk_per_trade_pct: float = 0.5
+    max_stop_distance_atr: float = 4.0
+    lot_step_units: int = 1000  # broker's minimum step (0.01 lot at 100,000 units/lot)
 
     def __post_init__(self) -> None:
         self.bus.subscribe(self.store.log_event)  # every event is persisted
@@ -81,10 +94,16 @@ class Deps:
 def _effective_mode(
     d: Deps, active: ActiveStrategy, symbol: str, sessions: frozenset[str] | None
 ) -> str:
-    """Configured mode, lowered to shadow by learning-layer demotions or blocked segments."""
+    """Configured mode, adjusted by /live overrides, then lowered by demotions/blocked segments."""
     mode: str = active.mode
     if d.overrides is not None:
-        mode = d.overrides.effective_mode(active.strategy.name, mode)
+        # 1. Check explicit mode override (from /live command)
+        override = d.overrides.get_mode_override(active.strategy.name)
+        if override is not None:
+            mode = override
+        else:
+            # 2. Fall back to demotion logic
+            mode = d.overrides.effective_mode(active.strategy.name, mode)
         if mode == "live" and d.overrides.is_blocked(active.strategy.name, symbol, sessions):
             mode = "shadow"
     return mode
@@ -118,6 +137,42 @@ def _admin(d: Deps, message: str) -> None:
         d.notify.send_admin(message)
     except Exception:
         logger.exception("admin notification failed")
+
+
+def _size_signal(
+    signal: Signal,
+    d: Deps,
+    lot_step_units: int = 1000,
+) -> tuple[int, float] | None:
+    """Position size in units and the risk it carries, in percent of equity.
+
+    The size is floored to the broker's lot step; a target below one step is raised to the
+    minimum (a 0.01 lot still risks more than the budget on a small account - the message
+    reports the real number). Returns None when the signal cannot be sized at all.
+    """
+    spec = default_spec(signal.symbol)
+    prices = {signal.symbol: signal.entry}
+    try:
+        quote_to_account = quote_to_account_rate(spec, d.account_currency, prices)
+    except KeyError:
+        # no cross rate available: treat the quote currency as the account currency
+        quote_to_account = 1.0
+
+    try:
+        target = units_for_risk(
+            d.account_equity,
+            d.risk_per_trade_pct,
+            signal.risk_distance,
+            quote_to_account,
+        )
+    except ValueError:
+        return None
+
+    units = floor_to_lot_step(target, lot_step_units)
+    if units <= 0:
+        return None
+    risk = risk_for_units(units, signal.risk_distance, quote_to_account)
+    return units, risk / d.account_equity * 100.0
 
 
 def _fetch_closed(
@@ -178,9 +233,13 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
     candles, problems = _fetch_closed(d, event.symbol, event.timeframe, event.at)
     if candles is not None and not problems:
         last_close = candles.index[-1].to_pydatetime() + timeframe_to_timedelta(event.timeframe)
-        lag_bars = int((event.at - last_close).total_seconds() / timeframe_to_timedelta(event.timeframe).total_seconds())
+        tf_delta = timeframe_to_timedelta(event.timeframe)
+        lag_bars = int((event.at - last_close).total_seconds() / tf_delta.total_seconds())
         if d.max_gap_bars is not None and lag_bars > d.max_gap_bars:
-            problems.append(f"stale data: newest candle closed {last_close}, expected {event.at} (lag {lag_bars} bars, max {d.max_gap_bars})")
+            problems.append(
+                f"stale data: newest candle closed {last_close}, "
+                f"expected {event.at} (lag {lag_bars} bars, max {d.max_gap_bars})"
+            )
     if candles is None:
         d.bus.publish(
             ComponentError(at=event.at, component="data_provider", detail=problems[0])
@@ -188,7 +247,32 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
         _admin(d, f"Data provider failed for {event.symbol} {event.timeframe}: {problems[0]}")
         return approved
     if problems:
-        logger.warning("Data issues for %s %s (proceeding anyway): %s", event.symbol, event.timeframe, "; ".join(problems))
+        # Publish DataRejected event for all data quality issues
+        d.bus.publish(
+            DataRejected(
+                at=event.at,
+                symbol=event.symbol,
+                timeframe=event.timeframe,
+                problems=tuple(problems),
+            )
+        )
+        # Reject on stale data (lag > max_gap_bars) to enforce fail-closed behavior
+        stale_issues = [p for p in problems if p.startswith("stale data:")]
+        if stale_issues:
+            msg = (
+                f"Rejected stale data for {event.symbol} {event.timeframe}: "
+                f"{'; '.join(stale_issues)}"
+            )
+            _admin(d, msg)
+            return approved
+        # For other issues, log and continue to allow tracking of open signals
+        details = "; ".join(problems)
+        logger.warning(
+            "Data issues for %s %s (proceeding anyway): %s",
+            event.symbol,
+            event.timeframe,
+            details,
+        )
 
     # open signals keep being tracked even while paused or filtered
     _resolve_open_signals(event, candles, d)
@@ -267,6 +351,56 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
                     SignalRejected(at=event.at, signal=signal, rule="ml_filter", reason=veto)
                 )
                 continue
+
+            # ATR bound: the stop may not be wider than N x ATR of the frame just used.
+            # This is a signal-level limit, so it runs before the risk chain.
+            stop_limit = check_stop_distance_atr(signal, candles, d.max_stop_distance_atr)
+            if not stop_limit.approved:
+                d.bus.publish(
+                    SignalRejected(
+                        at=event.at,
+                        signal=signal,
+                        rule=stop_limit.rule or "max_stop_distance_atr",
+                        reason=stop_limit.reason or "",
+                    )
+                )
+                continue
+
+            # Size the position before the risk chain: the chain needs units and risk_pct
+            # to judge the currency exposure this signal would create.
+            sizing_result = _size_signal(signal, d, lot_step_units=d.lot_step_units)
+            if sizing_result is None:
+                d.bus.publish(
+                    SignalRejected(
+                        at=event.at,
+                        signal=signal,
+                        rule="position_sizing",
+                        reason="cannot size the position from the configured equity",
+                    )
+                )
+                continue
+            units, computed_risk_pct = sizing_result
+
+            # Create a new signal with units and risk_pct (Signal is frozen, so recreate)
+            signal = Signal(
+                timestamp=signal.timestamp,
+                symbol=signal.symbol,
+                market=signal.market,
+                timeframe=signal.timeframe,
+                strategy=signal.strategy,
+                strategy_version=signal.strategy_version,
+                side=signal.side,
+                entry=signal.entry,
+                stop_loss=signal.stop_loss,
+                take_profit=signal.take_profit,
+                reason=signal.reason,
+                confidence=signal.confidence,
+                model_version=signal.model_version,
+                units=units,
+                risk_pct=computed_risk_pct,
+                status=signal.status,
+            )
+
             decision = d.risk.check(signal, d.state())
             if not decision.approved:
                 d.bus.publish(

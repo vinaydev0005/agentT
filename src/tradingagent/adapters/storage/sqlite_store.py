@@ -14,7 +14,7 @@ from typing import Any
 from tradingagent.domain.events import Event
 from tradingagent.domain.models import Outcome, Side, Signal, SignalStatus
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _MIGRATIONS = {
     1: """
@@ -34,6 +34,10 @@ _MIGRATIONS = {
         payload TEXT NOT NULL
     );
     CREATE INDEX idx_events_type ON events(type);
+    """,
+    2: """
+    ALTER TABLE signals ADD COLUMN units INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE signals ADD COLUMN risk_pct REAL NOT NULL DEFAULT 0;
     """,
 }
 
@@ -78,7 +82,10 @@ class SQLiteStore:
     def save_signal(self, signal: Signal) -> None:
         try:
             self._db.execute(
-                "INSERT INTO signals VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO signals (id, timestamp, symbol, market, timeframe, strategy, "
+                "strategy_version, side, entry, stop_loss, take_profit, reason, confidence, "
+                "model_version, status, units, risk_pct) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     signal.id,
                     signal.timestamp.isoformat(),
@@ -95,6 +102,8 @@ class SQLiteStore:
                     signal.confidence,
                     signal.model_version,
                     signal.status.value,
+                    signal.units,
+                    signal.risk_pct,
                 ),
             )
             self._db.commit()
@@ -122,6 +131,8 @@ class SQLiteStore:
             confidence=row["confidence"],
             model_version=row["model_version"],
             status=SignalStatus(row["status"]),
+            units=row["units"],
+            risk_pct=row["risk_pct"],
         )
 
     def get_open_signals(self) -> Sequence[Signal]:

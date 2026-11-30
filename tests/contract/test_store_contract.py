@@ -36,10 +36,18 @@ def test_save_exists_and_duplicates(store) -> None:
 
 def test_round_trip_preserves_every_field(store) -> None:
     original = make(
-        side=Side.SELL, stop_loss=1.11, take_profit=1.08, confidence=0.7, model_version="m@1"
+        side=Side.SELL,
+        stop_loss=1.11,
+        take_profit=1.08,
+        confidence=0.7,
+        model_version="m@1",
+        units=1000,
+        risk_pct=0.70,
     )
     store.save_signal(original)
     assert store.all_signals() == [original] and store.all_signals()[0].id == original.id
+    assert store.all_signals()[0].units == 1000
+    assert store.all_signals()[0].risk_pct == pytest.approx(0.70)
 
 
 def test_outcome_closes_the_signal(store) -> None:

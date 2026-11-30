@@ -1,6 +1,6 @@
 risk_per_trade_pct: 0.5
 min_risk_reward: 1.5
-max_open_signals: 3
+max_open_signals: 5
 max_net_currency_exposure_pct: 1.5
 daily_loss_limit_r: 3
 consecutive_loss_pause: 4

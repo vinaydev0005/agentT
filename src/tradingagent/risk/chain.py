@@ -1,13 +1,23 @@
+"""The risk chain: every rule judges the same signal against the same portfolio state."""
+
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Protocol
 
 from tradingagent.domain.models import PortfolioState, RiskDecision, Signal
-from tradingagent.ports import RiskRule
+
+
+class RiskRule(Protocol):
+    def check(self, signal: Signal, state: PortfolioState) -> RiskDecision: ...
 
 
 class RiskChain:
-    """Runs rules in order; the first rejection wins and its reason is logged."""
+    """Runs rules in order; the first rejection wins and its reason is logged.
+
+    Rules only ever see `(signal, state)` - anything a rule needs from the account or the
+    market travels in the `PortfolioState` snapshot, so the chain stays easy to reason about.
+    """
 
     def __init__(self, rules: Sequence[RiskRule] = ()) -> None:
         self._rules = list(rules)

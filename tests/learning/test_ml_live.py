@@ -189,6 +189,9 @@ def test_live_features_equal_training_features() -> None:
         kill_switch=KillSwitch(),
         calendar=FxCalendar(),
         predictors=PredictorChain([Spy()]),
+        account_equity=100000.0,  # High equity for tests to avoid position sizing limits
+        account_currency="USD",
+        risk_per_trade_pct=0.5,
     )
     run_replay(deps, clock, provider, "EUR_USD", "15m")
     samples = build_samples(frames, "EUR_USD", "15m", "1h", HtfEmaAdx(adx_min=0), RiskChain())

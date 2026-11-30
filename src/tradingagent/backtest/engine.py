@@ -83,6 +83,9 @@ def run_backtest(
         calendar=calendar,
         slippage=slippage,
         outcome_max_bars=outcome_max_bars,
+        account_equity=100000.0,  # Default for backtests
+        account_currency="USD",
+        risk_per_trade_pct=0.5,
     )
     result = run_replay(deps, clock, provider, symbol, entry_tf, start=start, end=end)
     outcomes = tuple(store.get_outcomes())

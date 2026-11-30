@@ -140,11 +140,14 @@ def test_synthetic_generator_is_deterministic_and_market_hours_only() -> None:
     assert gaps.max() > pd.Timedelta(hours=40)  # the weekend is a real gap
 
 
-def test_no_tuple_index_deprecation():
-    import pandas as pd
+def test_no_tuple_index_deprecation() -> None:
     import warnings
+
+    import pandas as pd
+
     warnings.filterwarnings("error", category=FutureWarning, module="pandas")
-    df = pd.DataFrame({"a": [1,2], "b": [3,4]}, index=pd.MultiIndex.from_tuples([("x",1),("x",2)]))
+    idx = pd.MultiIndex.from_tuples([("x", 1), ("x", 2)])
+    df = pd.DataFrame({"a": [1, 2], "b": [3, 4]}, index=idx)
     # This should NOT raise FutureWarning in our fixed code
     result = df.xs("x", level=0)
     assert len(result) == 2

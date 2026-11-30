@@ -42,6 +42,9 @@ def _cmd_demo(_: argparse.Namespace) -> int:
         strategies=[ActiveStrategy(create_strategy("dummy_bullish"), mode="live")],
         risk=RiskChain([MinRiskReward(1.5)]),
         kill_switch=KillSwitch(),
+        account_equity=100000.0,  # High equity for demo to avoid position sizing limits
+        account_currency="USD",
+        risk_per_trade_pct=0.5,
     )
     result = run_replay(deps, clock, provider, GOLDEN_SYMBOL, GOLDEN_TIMEFRAME)
     print(f"Processed {result.candles_processed} candles, {len(result.signals)} signals.")

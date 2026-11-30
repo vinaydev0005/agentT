@@ -51,6 +51,8 @@ class Signal:
     reason: str
     confidence: float | None = None
     model_version: str | None = None
+    units: int = 0  # position size in units (e.g., 1000 = 0.01 lot for EURUSD)
+    risk_pct: float = 0.0  # risk this signal carries, in percent of equity
     status: SignalStatus = SignalStatus.OPEN
     id: str = field(init=False)
 
@@ -69,6 +71,10 @@ class Signal:
             raise InvalidSignalError("confidence must be within [0, 1]")
         if not self.symbol or not self.strategy:
             raise InvalidSignalError("symbol and strategy must be non-empty")
+        if self.units < 0:
+            raise InvalidSignalError("units must be non-negative")
+        if not (0.0 <= self.risk_pct <= 100.0):
+            raise InvalidSignalError("risk_pct must be within [0, 100]")
         object.__setattr__(
             self,
             "id",
@@ -105,11 +111,20 @@ class RiskDecision:
 
 @dataclass(frozen=True, slots=True)
 class PortfolioState:
-    """Snapshot used by risk rules. Outcome-based fields are filled by the evaluator (Phase 4+)."""
+    """Snapshot used by risk rules. Outcome-based fields are filled by the evaluator (Phase 4+).
+
+    `net_currency_exposure` is the signed risk each currency carries, in percent of equity:
+    a long signal adds its risk to the base currency and takes it off the quote currency
+    (a long EUR_USD is long EUR and short USD), so opposite positions net out.
+    `last_signal_at` remembers when a (symbol, strategy) pair last signalled - the
+    cooldown rule needs exactly that.
+    """
 
     open_signals: int = 0
     realized_r_today: float = 0.0
     consecutive_losses: int = 0
+    net_currency_exposure: dict[str, float] = field(default_factory=dict, compare=False)
+    last_signal_at: dict[tuple[str, str], datetime] = field(default_factory=dict, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

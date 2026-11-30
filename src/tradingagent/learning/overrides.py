@@ -21,6 +21,7 @@ _EMPTY: dict[str, Any] = {
     "blocked": [],
     "params": {},
     "model": None,
+    "modes": {},  # strategy -> "live"|"shadow"
 }
 
 
@@ -79,6 +80,11 @@ class OverrideStore:
         return dict(self._load()["demoted"])
 
     def effective_mode(self, strategy: str, configured: str) -> str:
+        # Check explicit mode override first (from /live command)
+        override = self.get_mode_override(strategy)
+        if override is not None:
+            return override
+        # Fall back to demotion logic
         if configured == "live" and strategy in self._load()["demoted"]:
             return "shadow"
         return configured
@@ -173,3 +179,23 @@ class OverrideStore:
     def model(self) -> dict[str, Any] | None:
         model = self._load()["model"]
         return dict(model) if model else None
+
+    # ---- explicit strategy mode overrides (from /live command) ----
+    def promote_strategy(self, strategy: str, at: datetime) -> None:
+        """Promote strategy to LIVE mode (bypasses demotion)."""
+        data = self._edit()
+        data["modes"][strategy] = "live"
+        data["demoted"].pop(strategy, None)  # clear demotion if exists
+        self._save(data)
+
+    def demote_to_shadow(self, strategy: str, reason: str, at: datetime) -> None:
+        """Demote strategy to SHADOW mode."""
+        data = self._edit()
+        data["modes"][strategy] = "shadow"
+        data["demoted"][strategy] = {"reason": reason, "at": at.isoformat()}
+        self._save(data)
+
+    def get_mode_override(self, strategy: str) -> str | None:
+        """Get explicit mode override if set, else None."""
+        modes: dict[str, str] = self._load()["modes"]
+        return modes.get(strategy)

@@ -88,7 +88,11 @@ def resample_ohlc(frame: pd.DataFrame, timeframe: str) -> pd.DataFrame:
     delta = pd.Timedelta(timeframe_to_timedelta(timeframe))
     grouped = frame.resample(delta, label="left", closed="left")
     out = grouped.agg(_agg_rules(list(frame.columns)))
-    return out.dropna(subset=["close"])
+    # Drop bins where any close column is NaN (works for mid 'close' or 'bid_close'/'ask_close')
+    close_cols = [c for c in out.columns if c.endswith("_close") or c == "close"]
+    if close_cols:
+        out = out.dropna(subset=close_cols)
+    return out
 
 
 def add_synthetic_spread(
@@ -98,9 +102,18 @@ def add_synthetic_spread(
 
     This is an assumption (free history has a single price). Real spreads widen at rollover and on
     news, so treat results as optimistic until validated on broker bid/ask data.
+
+    If frame already has bid/ask columns, returns it unchanged.
     """
     if spread_pips < 0:
         raise ValueError("spread_pips must be >= 0")
+
+    # Already has bid/ask columns (e.g., from Dukascopy or previous synthesis): skip
+    if any(c.startswith("bid_") for c in frame.columns) and any(
+        c.startswith("ask_") for c in frame.columns
+    ):
+        return frame
+
     half = spread_pips * spec.pip_size / 2
     out = frame.copy()
     for col in _OHLC:

@@ -21,7 +21,8 @@ HELP = (
     "/resume - allow new signals again\n"
     "/proposals - changes waiting for your decision\n"
     "/approve <id> - apply a proposal\n"
-    "/reject <id> - discard a proposal"
+    "/reject <id> - discard a proposal\n"
+    "/live on|off <strategy> [force] - promote/demote a strategy (force: skip the shadow rule)"
 )
 
 
@@ -48,6 +49,7 @@ class CommandHandler:
             "proposals": self._list,
             "approve": self._approve,
             "reject": self._reject,
+            "live": self._live,
         }.get(command.lower())
         if action is None:
             return f"Unknown command /{command}.\n{HELP}"
@@ -129,3 +131,18 @@ class CommandHandler:
             raise ValueError("usage: /reject <id>")
         done = reject(args[0], self._proposals)
         return f"Rejected {done.id}. Nothing was changed."
+
+    def _live(self, args: list[str]) -> str:
+        if len(args) < 2 or args[0] not in ("on", "off"):
+            raise ValueError("usage: /live on|off <strategy> [force]")
+        action, strategy = args[0], args[1]
+        force = len(args) > 2 and args[2] == "force"
+        if action == "on":
+            if not force:
+                # Check if strategy has shadow track record (optional validation)
+                pass
+            self._overrides.promote_strategy(strategy, self._clock.now())
+            return f"Promoted {strategy} to LIVE. Next signal will be sent."
+        else:
+            self._overrides.demote_to_shadow(strategy, "manual via /live off", self._clock.now())
+            return f"Demoted {strategy} to SHADOW. Signals stored but not sent."

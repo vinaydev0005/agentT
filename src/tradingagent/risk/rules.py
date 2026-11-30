@@ -1,8 +1,14 @@
-"""Risk rules. Each rule is small, pure and independently tested."""
+"""Risk rules. Each rule is small, pure and independently tested.
+
+Every rule sees the same two things: the signal it is judging and the `PortfolioState`
+snapshot. Rules that need market data (ATR) do not live here - see `risk/limits.py`.
+"""
 
 from __future__ import annotations
 
 from tradingagent.domain.models import PortfolioState, RiskDecision, Signal
+from tradingagent.risk.state import currency_exposure
+from tradingagent.utils.timeutils import timeframe_to_timedelta
 
 _EPS = 1e-9  # float noise must not reject a signal that sits exactly on a limit
 
@@ -68,4 +74,66 @@ class ConsecutiveLossPause:
             return RiskDecision.reject(
                 self.name, f"{state.consecutive_losses} consecutive losses (pause at {self.losses})"
             )
+        return RiskDecision.approve()
+
+
+class CooldownCandles:
+    """The same strategy on the same pair cannot signal again within `candles` candles.
+
+    Four 15m candles is one hour: the rule stops a strategy from repeating itself on one
+    pair every 15 minutes.
+    """
+
+    name = "cooldown_candles"
+
+    def __init__(self, candles: int) -> None:
+        if candles < 0:
+            raise ValueError("candles must be non-negative")
+        self.candles = candles
+
+    def check(self, signal: Signal, state: PortfolioState) -> RiskDecision:
+        if self.candles == 0:
+            return RiskDecision.approve()
+        last = state.last_signal_at.get((signal.symbol, signal.strategy))
+        if last is None:
+            return RiskDecision.approve()
+        window = self.candles * timeframe_to_timedelta(signal.timeframe)
+        age = signal.timestamp - last
+        if age < window:
+            minutes = age.total_seconds() / 60.0
+            return RiskDecision.reject(
+                self.name,
+                f"{signal.strategy} on {signal.symbol} signalled {minutes:.0f} min ago "
+                f"(cooldown {self.candles} x {signal.timeframe})",
+            )
+        return RiskDecision.approve()
+
+
+class MaxCurrencyExposure:
+    """Cap the net risk every currency carries at `max_pct` percent of equity.
+
+    Exposure is *risk*, not notional: at a 100 USD balance the notional is roughly a
+    thousand times the equity, so a notional-percentage cap would block every trade.
+    Each open signal adds its risk to the base currency and takes it off the quote
+    currency, so positions in opposite directions on one currency net out and only the
+    currency that is really exposed counts.
+    """
+
+    name = "max_currency_exposure"
+
+    def __init__(self, max_pct: float) -> None:
+        if max_pct <= 0:
+            raise ValueError("max_pct must be positive")
+        self.max_pct = max_pct
+
+    def check(self, signal: Signal, state: PortfolioState) -> RiskDecision:
+        exposure = dict(state.net_currency_exposure)
+        for currency, amount in currency_exposure(signal).items():
+            exposure[currency] = exposure.get(currency, 0.0) + amount
+        for currency, net in sorted(exposure.items()):
+            if abs(net) > self.max_pct + _EPS:
+                return RiskDecision.reject(
+                    self.name,
+                    f"{currency} net exposure {net:.2f}% of equity (max {self.max_pct:.2f}%)",
+                )
         return RiskDecision.approve()

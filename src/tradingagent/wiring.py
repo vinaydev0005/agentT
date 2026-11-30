@@ -6,13 +6,14 @@ import logging
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-
-logger = logging.getLogger(__name__)
+from typing import Literal
 
 from tradingagent.adapters.clock import SystemClock
-from tradingagent.adapters.config.env_loader import load_env, mask_secrets
+from tradingagent.adapters.config.env_loader import load_env
 from tradingagent.adapters.data.caching import CachingProvider
+from tradingagent.adapters.data.dukascopy_downloader import download_dukascopy_m1
 from tradingagent.adapters.data.fallback import FallbackProvider
 from tradingagent.adapters.data.oanda_provider import OandaProvider
 from tradingagent.adapters.data.ratelimit import RequestBudget, budgeted_get
@@ -37,6 +38,7 @@ from tradingagent.filters.fx_filters import (
     load_news_blackouts,
 )
 from tradingagent.fx.calendar import FxCalendar
+from tradingagent.fx.pips import default_spec
 from tradingagent.guards.kill_switch import KillSwitch
 from tradingagent.learning.overrides import OverrideStore
 from tradingagent.learning.predictor import ModelManager
@@ -48,11 +50,15 @@ from tradingagent.ports import Clock, DataProvider, Notifier, Store
 from tradingagent.risk.chain import RiskChain
 from tradingagent.risk.rules import (
     ConsecutiveLossPause,
+    CooldownCandles,
     DailyLossLimit,
+    MaxCurrencyExposure,
     MaxOpenSignals,
     MinRiskReward,
 )
 from tradingagent.strategies import create_strategy
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +74,8 @@ class LiveSetup:
 
 
 def build_risk_chain(config: AppConfig) -> RiskChain:
+    """The account rules. The ATR-bounded stop is not one of them: it needs market data,
+    so it runs before the chain (see `risk/limits.py`)."""
     r = config.risk
     return RiskChain(
         [
@@ -75,6 +83,8 @@ def build_risk_chain(config: AppConfig) -> RiskChain:
             MaxOpenSignals(r.max_open_signals),
             DailyLossLimit(r.daily_loss_limit_r),
             ConsecutiveLossPause(r.consecutive_loss_pause),
+            CooldownCandles(r.cooldown_candles),
+            MaxCurrencyExposure(r.max_net_currency_exposure_pct),
         ]
     )
 
@@ -82,17 +92,33 @@ def build_risk_chain(config: AppConfig) -> RiskChain:
 def build_strategies(
     config: AppConfig, overrides: OverrideStore | None = None
 ) -> list[ActiveStrategy]:
-    """Strategies from config; parameters approved by the learning layer take precedence."""
+    """Strategies from config; parameters approved by the learning layer take precedence.
+
+    Mode can be overridden by /live command (stored in OverrideStore.modes).
+    """
     active: list[ActiveStrategy] = []
     for name, cfg in config.strategies.items():
         if not cfg.enabled or cfg.mode == "off":
             continue
+        # Config mode is starting point; override can change it
+        mode: Literal["live", "shadow"] = "live" if cfg.mode == "live" else "shadow"
+        if overrides is not None:
+            override_mode = overrides.get_mode_override(name)
+            if override_mode == "live":
+                mode = "live"
+            elif override_mode == "shadow":
+                mode = "shadow"
+            elif override_mode is not None:
+                raise ConfigError(
+                    f"strategy {name!r} has an unknown mode {override_mode!r}: "
+                    "expected 'live' or 'shadow'"
+                )
         params = {**cfg.params, **(overrides.get_params(name) if overrides else {})}
         try:
             strategy = create_strategy(name, version=cfg.version, sessions=cfg.sessions, **params)
         except (KeyError, TypeError, ValueError) as exc:
             raise ConfigError(f"strategy {name!r} could not be created: {exc}") from exc
-        active.append(ActiveStrategy(strategy, mode=cfg.mode))
+        active.append(ActiveStrategy(strategy, mode=mode))
     return active
 
 
@@ -121,9 +147,9 @@ def build_single_source(
             raise ConfigError("TWELVEDATA_API_KEY is not set (free key: twelvedata.com/register)")
         budget = RequestBudget(
             7,
-            700,
+            780,
             clock,
-            sleep=sleep,  # free plan: 8/min and 800/day, with a safety margin
+            sleep=sleep,  # free plan: 8/min, 800/day; daily=780 for 6 Tier A (120/day each)
             state_path=state_dir / "twelvedata_budget.json" if state_dir else None,
         )
         return AssumedSpreadProvider(
@@ -151,19 +177,28 @@ def build_data_provider(
     state_dir: Path | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> DataProvider:
-    """Primary source + fallbacks (skipped when stale or failing) + a cache that saves requests."""
+    """Primary source + fallbacks (skipped when stale or failing) + a cache that saves requests.
+
+    The primary source is required; a fallback that needs a key the account does not have is
+    skipped - the optional sources (Twelve Data, OANDA) are upgrades, not requirements.
+    """
     names = [market.provider, *market.fallback_providers]
     if len(set(names)) != len(names):
         raise ConfigError("a data provider is listed twice (provider / fallback_providers)")
-    sources = [
-        (
-            n,
-            build_single_source(
-                n, market, env, clock, http_get=http_get, state_dir=state_dir, sleep=sleep
-            ),
-        )
-        for n in names
-    ]
+    sources: list[tuple[str, DataProvider]] = []
+    for position, name in enumerate(names):
+        try:
+            source = build_single_source(
+                name, market, env, clock, http_get=http_get, state_dir=state_dir, sleep=sleep
+            )
+        except ConfigError as exc:
+            if position == 0:
+                raise  # the primary source is not optional
+            logger.warning("Skipping fallback provider %s: %s", name, exc)
+            continue
+        sources.append((name, source))
+    if not sources:
+        raise ConfigError("no usable data provider")
     inner: DataProvider = (
         sources[0][1] if len(sources) == 1 else FallbackProvider(sources, clock, calendar)
     )
@@ -193,12 +228,26 @@ def build_live(
         raise ConfigError("forex is not enabled in symbols.yaml")
     clock = clock or SystemClock()
 
-    env = load_env(config_dir)
-    logger.info("Environment loaded with keys: %s", list(env.keys()))
+    # Merge passed env with .env file (passed env takes precedence)
+    loaded_env = load_env(config_dir)
+    env = {**loaded_env, **env}
+    logger.info("Environment loaded (%d variables)", len(env))
 
     data_dir = Path(db_path).parent
     before, after = -market.rollover_blackout_minutes[0], market.rollover_blackout_minutes[1]
     calendar = FxCalendar(rollover_before_minutes=before, rollover_after_minutes=after)
+
+    overrides = OverrideStore(data_dir / "overrides.json")
+    proposals = ProposalStore(data_dir / "proposals")
+    registry = ModelRegistry(data_dir / "models")
+    models = ModelManager(overrides, registry)
+
+    # Configuration errors come first: a config that cannot trade must be reported before the
+    # agent goes looking for candles (or for keys).
+    strategies = build_strategies(config, overrides)
+    if not strategies:
+        raise ConfigError("no strategy is enabled (set enabled: true and mode: shadow|live)")
+
     if data is None:
         data = build_data_provider(
             market, env, clock, calendar=calendar, http_get=http_get, state_dir=data_dir
@@ -212,15 +261,6 @@ def build_live(
             else ConsoleNotifier()
         )
 
-    overrides = OverrideStore(data_dir / "overrides.json")
-    proposals = ProposalStore(data_dir / "proposals")
-    registry = ModelRegistry(data_dir / "models")
-    models = ModelManager(overrides, registry)
-
-    strategies = build_strategies(config, overrides)
-    if not strategies:
-        raise ConfigError("no strategy is enabled (set enabled: true and mode: shadow|live)")
-
     filters = FilterChain(
         [
             RolloverFilter(calendar),
@@ -229,6 +269,15 @@ def build_live(
         ]
     )
     kill_flag = data_dir / "KILL_SWITCH"
+    # Get account equity from environment (GitHub Secret) with fallback
+    account_equity = float(env.get("ACCOUNT_EQUITY", "100.0"))
+    symbols = config.symbols.forex.symbols
+    account_currency = symbols[0].split("_")[1] if symbols else "USD"
+    # Override from config if specified
+    if hasattr(config.settings, "account_currency"):
+        account_currency = config.settings.account_currency
+
+    archive = CandleArchive(data_dir / "candles")
     deps = Deps(
         data=data,
         clock=clock,
@@ -241,9 +290,32 @@ def build_live(
         calendar=calendar,
         max_gap_bars=market.max_bar_lag_bars,
         overrides=overrides,
-        archive=CandleArchive(data_dir / "candles"),
+        archive=archive,
         predictors=PredictorChain(models.predictors),
+        account_equity=account_equity,
+        account_currency=account_currency,
+        risk_per_trade_pct=config.risk.risk_per_trade_pct,
+        max_stop_distance_atr=config.risk.max_stop_distance_atr,
     )
+
+    # Seed archive with deep history on first run (no 15m files yet)
+    candles_dir = data_dir / "candles"
+    if candles_dir.is_dir() and not any(candles_dir.glob("*_15m.csv")):
+        spec = default_spec(market.symbols[0])
+        end_dt = datetime.now(UTC)
+        start_dt = end_dt - timedelta(days=400)  # 1+ year
+        history_dir = data_dir / "history"
+        m1 = download_dukascopy_m1(
+            spec.symbol, start_dt, end_dt, history_dir / f"{spec.symbol}_m1.csv"
+        )
+        if not m1.empty:
+            archive.seed(
+                spec.symbol,
+                m1,
+                spec,
+                market.assumed_spread_pips,
+                history_dir / f"{spec.symbol}_basis.json",
+            )
     handler = CommandHandler(deps.store, overrides, proposals, kill_flag, clock)
     token, chat = env.get("TELEGRAM_BOT_TOKEN", ""), env.get("TELEGRAM_CHAT_ID", "")
     listener = (

@@ -1,14 +1,61 @@
 forex:
   enabled: true
-  # Real-time source. yahoo = no account/key (unofficial); twelvedata = free key (official);
-  # oanda = practice account (real bid/ask). First entry is preferred, the rest are fallbacks.
+  # Yahoo is the primary source: no key, no account, mid prices + an assumed 1.0-pip spread.
+  # The keyed sources are optional upgrades that provide real bid/ask; they are skipped
+  # when their key is absent, so the agent runs with no key at all.
   provider: yahoo
-  fallback_providers: []      # e.g. [twelvedata]  (needs TWELVEDATA_API_KEY)
-  assumed_spread_pips: 1.0    # used for sources that only give mid prices (yahoo, twelvedata)
-  symbols: ["EUR_USD", "GBP_USD", "USD_JPY", "AUD_USD", "XAU_USD"]
+  fallback_providers: [twelvedata, oanda]
+  # Assumed spread (pips) for mid-price-only sources (Yahoo, Twelve Data without bid/ask)
+  assumed_spread_pips: 1.0
+  # 17 pairs: Tier A (6, sized for the free real-bid/ask provider) + Tier B (11, secondary).
+  # Tier A - the six most liquid; 6 x (96 fifteen-minute bars + 24 hourly bars) = 720 calls/day,
+  # inside Twelve Data's 800/day cap, so Tier A still gets real bid/ask when Yahoo is down.
+  #   EUR_USD, GBP_USD, USD_JPY, AUD_USD, USD_CAD, USD_CHF
+  # Tier B - popular crosses and USD majors; Yahoo mid prices are acceptable here.
+  #   NZD_USD, EUR_GBP, EUR_JPY, GBP_JPY, AUD_JPY, EUR_CHF,
+  #   GBP_CHF, AUD_CHF, NZD_JPY, USD_SEK, USD_NOK
+  symbols:
+    - "EUR_USD"
+    - "GBP_USD"
+    - "USD_JPY"
+    - "AUD_USD"
+    - "USD_CAD"
+    - "USD_CHF"
+    - "NZD_USD"
+    - "EUR_GBP"
+    - "EUR_JPY"
+    - "GBP_JPY"
+    - "AUD_JPY"
+    - "EUR_CHF"
+    - "GBP_CHF"
+    - "AUD_CHF"
+    - "NZD_JPY"
+    - "USD_SEK"
+    - "USD_NOK"
   timeframes: ["15m"]          # entry timeframes; the 1h trend filter is fetched automatically
   price_components: "BA"
   rollover_blackout_minutes: [-15, 30]
+  # Yahoo ticker mapping (Yahoo uses =X suffix, our symbols use _)
+  symbol_map:
+    EUR_USD: "EURUSD=X"
+    GBP_USD: "GBPUSD=X"
+    USD_JPY: "USDJPY=X"
+    AUD_USD: "AUDUSD=X"
+    USD_CAD: "USDCAD=X"
+    USD_CHF: "USDCHF=X"
+    NZD_USD: "NZDUSD=X"
+    EUR_GBP: "EURGBP=X"
+    EUR_JPY: "EURJPY=X"
+    GBP_JPY: "GBPJPY=X"
+    AUD_JPY: "AUDJPY=X"
+    EUR_CHF: "EURCHF=X"
+    GBP_CHF: "GBPCHF=X"
+    AUD_CHF: "AUDCHF=X"
+    NZD_JPY: "NZDJPY=X"
+    USD_SEK: "USDSEK=X"
+    USD_NOK: "USDNOK=X"
+  # Max bars lag before rejecting stale data (default=2, see Task 1.5)
+  max_bar_lag_bars: 2
 crypto:
   enabled: false              # Phase 8
   provider: ccxt

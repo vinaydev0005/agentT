@@ -14,6 +14,7 @@ from tradingagent.adapters.clock import FakeClock
 from tradingagent.adapters.data.caching import CachingProvider
 from tradingagent.adapters.data.fallback import FallbackProvider
 from tradingagent.adapters.data.replay_provider import ReplayProvider
+from tradingagent.adapters.data.spread import AssumedSpreadProvider
 from tradingagent.config.loader import load_config
 from tradingagent.config.schemas import MarketConfig
 from tradingagent.domain.errors import ConfigError, DataUnavailableError
@@ -61,8 +62,15 @@ def test_provider_chain_composition_and_validation() -> None:
     assert isinstance(chain._inner, FallbackProvider)  # type: ignore[attr-defined]
     with pytest.raises(ConfigError, match="listed twice"):
         build_data_provider(market(provider="yahoo", fallback_providers=["yahoo"]), {}, clock)
+    # The primary source is required ...
     with pytest.raises(ConfigError, match="TWELVEDATA_API_KEY"):
-        build_data_provider(market(provider="yahoo", fallback_providers=["twelvedata"]), {}, clock)
+        build_data_provider(market(provider="twelvedata"), {}, clock)
+    # ... but a fallback whose key is absent is skipped: the keyed sources are optional
+    # upgrades, so the agent runs with Yahoo alone.
+    without_key = build_data_provider(
+        market(provider="yahoo", fallback_providers=["twelvedata"]), {}, clock
+    )
+    assert isinstance(without_key._inner, AssumedSpreadProvider)  # type: ignore[attr-defined]
 
 
 def test_budgets_are_persisted_next_to_the_database(tmp_path: Path) -> None:
@@ -249,5 +257,8 @@ def test_cli_datacheck_reports_a_failing_source(monkeypatch, tmp_path: Path, cap
 
 def test_the_shipped_config_uses_a_keyless_realtime_source() -> None:
     config = load_config(REAL_CONFIG)
-    assert config.symbols.forex.provider == "yahoo" and "ema_adx" in config.strategies
+    forex = config.symbols.forex
+    assert forex.provider == "yahoo" and "ema_adx" in config.strategies
+    assert forex.fallback_providers == ["twelvedata", "oanda"]  # optional real-bid/ask upgrades
+    assert len(forex.symbols) == 17
     assert pd  # imported for symmetry

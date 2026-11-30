@@ -64,6 +64,9 @@ def pullback_deps(
         risk=RiskChain(),
         kill_switch=KillSwitch(),
         calendar=FxCalendar(),
+        account_equity=100000.0,  # High equity for tests to avoid position sizing limits
+        account_currency="USD",
+        risk_per_trade_pct=0.5,
     )
     return deps, clock, notifier, store, provider
 

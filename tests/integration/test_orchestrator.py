@@ -107,11 +107,11 @@ def test_kill_switch_blocks_everything(env: Env) -> None:
 
 
 def test_stale_data_is_rejected_with_admin_alert(env: Env) -> None:
+    env.deps.max_gap_bars = 2  # the shipped tolerance
     last_close = env.provider.close_times(GOLDEN_SYMBOL, GOLDEN_TIMEFRAME)[-1]
-    env.clock.set(last_close + timedelta(minutes=30))
-    event = CandleClosed(
-        at=last_close + timedelta(minutes=30), symbol=GOLDEN_SYMBOL, timeframe=GOLDEN_TIMEFRAME
-    )
+    at = last_close + timedelta(minutes=45)  # three bars behind: stale
+    env.clock.set(at)
+    event = CandleClosed(at=at, symbol=GOLDEN_SYMBOL, timeframe=GOLDEN_TIMEFRAME)
     assert on_candle_closed(event, env.deps) == []
     rejected = events_of(env, DataRejected)
     assert rejected and "stale" in rejected[0].problems[0]

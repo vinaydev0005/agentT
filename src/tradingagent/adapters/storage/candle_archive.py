@@ -3,9 +3,13 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pandas as pd
+
+from tradingagent.adapters.data.history import add_synthetic_spread, resample_ohlc
+from tradingagent.fx.pips import InstrumentSpec
 
 
 class CandleArchive:
@@ -58,3 +62,45 @@ class CandleArchive:
             fresh.to_csv(path, index_label="time")
         self._last[(symbol, timeframe)] = fresh.index.max()
         return len(fresh)
+
+    def seed(
+        self,
+        symbol: str,
+        m1_frame: pd.DataFrame,
+        spec: InstrumentSpec,
+        spread_pips: float,
+        basis_path: Path | str,
+    ) -> int:
+        """Merge deep M1 history into archive. Writes 15m + 1h. Frozen basis prevents rewrites.
+
+        Returns number of new M1 bars appended.
+        """
+        if m1_frame.empty:
+            return 0
+
+        basis_path = Path(basis_path)
+        basis = {"m1_last": None}
+        if basis_path.is_file():
+            basis = json.loads(basis_path.read_text())
+
+        # Append only M1 newer than frozen basis
+        if basis["m1_last"] is not None:
+            m1_new = m1_frame[m1_frame.index > pd.Timestamp(basis["m1_last"], tz="UTC")]
+        else:
+            m1_new = m1_frame
+
+        if m1_new.empty:
+            return 0
+
+        # Resample to 15m and 1h with synthetic spread
+        for tf in ("15m", "1h"):
+            resampled = resample_ohlc(m1_new, tf)
+            with_spread = add_synthetic_spread(resampled, spec, spread_pips)
+            self.add(symbol, tf, with_spread)
+
+        # Update frozen basis
+        basis["m1_last"] = m1_new.index[-1].isoformat()
+        basis_path.parent.mkdir(parents=True, exist_ok=True)
+        basis_path.write_text(json.dumps(basis))
+
+        return len(m1_new)

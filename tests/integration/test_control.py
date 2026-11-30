@@ -193,7 +193,9 @@ def routed_get(clock: FakeClock, telegram: Net):
 
 def live(tmp_path: Path, telegram: Net):
     clock = FakeClock(datetime(2024, 1, 2, 10, 7, tzinfo=UTC))
-    cfg = make_config(tmp_path)
+    cfg = make_config(tmp_path, provider="oanda")
+    # Create .env file for load_env to pick up OANDA_API_KEY
+    (cfg / ".env").write_text("OANDA_API_KEY=test_key\n")
     env = {**ENV, "TELEGRAM_BOT_TOKEN": "TOK", "TELEGRAM_CHAT_ID": "111"}
     setup = build_live(
         load_config(cfg),

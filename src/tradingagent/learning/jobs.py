@@ -85,18 +85,33 @@ def _entry_tf(ctx: LearningContext) -> str:
 
 
 def load_frames(ctx: LearningContext, symbol: str, entry_tf: str, htf: str | None) -> Frames | None:
-    """History for learning: the agent's own archive first (real bid/ask), else a history file."""
+    """History for learning: the agent's own archive first (real bid/ask), else a history file.
+
+    If archive frames lack bid/ask columns (mid-only), synthetic spread is applied
+    so that 2x cost stress in tuning works correctly.
+    """
     if ctx.frames_loader is not None:
         return ctx.frames_loader(symbol, entry_tf, htf)
     if ctx.archive is not None:
         entry = ctx.archive.load(symbol, entry_tf)
         span = (entry.index[-1] - entry.index[0]).days if len(entry) > 1 else 0
         if span >= ctx.learning.min_archive_days:
+            from tradingagent.adapters.data.history import add_synthetic_spread
+            from tradingagent.fx.pips import default_spec
+
+            spec = default_spec(symbol)
+
+            # Apply synthetic spread if archive lacks real bid/ask (for cost stress)
+            if "bid_close" not in entry.columns:
+                entry = add_synthetic_spread(entry, spec, ctx.learning.spread_pips)
+
             frames: Frames = {(symbol, entry_tf): entry}
             if htf is None:
                 return frames
             higher = ctx.archive.load(symbol, htf)
             if len(higher):
+                if "bid_close" not in higher.columns:
+                    higher = add_synthetic_spread(higher, spec, ctx.learning.spread_pips)
                 frames[(symbol, htf)] = higher
                 return frames
     source = ctx.learning.history.get(symbol)
