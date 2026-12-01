@@ -32,3 +32,7 @@ ml:
   min_samples: 300
   shadow_days: 28
   shadow_min_signals: 100
+
+weekly:
+  day_of_week: 5         # 0=Monday .. 6=Sunday; 5 = Saturday
+  hour: 4                # UTC hour the weekly cycle becomes due

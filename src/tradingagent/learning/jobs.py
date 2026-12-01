@@ -369,17 +369,25 @@ def _step_ml(ctx: LearningContext, report: LearningReport) -> None:
 
 # ---------------------------------------------------------------- cycle
 def run_learning_cycle(
-    ctx: LearningContext, *, skip_tuning: bool = False, skip_ml: bool = False
+    ctx: LearningContext,
+    *,
+    skip_daily: bool = False,
+    skip_tuning: bool = False,
+    skip_ml: bool = False,
 ) -> LearningReport:
     report = LearningReport()
     expired = ctx.proposals.expire_older_than(ctx.learning.proposal_expiry_days, ctx.now)
     if expired:
         report.lines.append(f"Expired old proposals: {', '.join(expired)}")
-    steps: list[tuple[str, Callable[[LearningContext, LearningReport], None]]] = [
-        ("analytics", _step_analytics),
-        ("health", _step_health),
-        ("shadow", _step_shadow),
-    ]
+    steps: list[tuple[str, Callable[[LearningContext, LearningReport], None]]] = []
+    if not skip_daily:
+        steps.extend(
+            [
+                ("analytics", _step_analytics),
+                ("health", _step_health),
+                ("shadow", _step_shadow),
+            ]
+        )
     if not skip_tuning:
         steps.append(("tuning", _step_tuning))
     if not skip_ml:

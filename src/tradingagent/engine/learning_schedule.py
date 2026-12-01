@@ -10,23 +10,26 @@ never double-runs it.
 
 Markers:
   * daily: L1-<fx trading day ISO date>   (one run per FX trading day, 17:00 New York rollover)
+  * weekly: L2-<ISO year>-W<week>      (one run per ISO week, Saturday 04:00 UTC by default)
 
 This module decides AND runs: `run_due_learning_cycle` claims today's marker, builds a
 `LearningContext` from the same fields `_learning_setup` uses, and runs the L1 cycle
-(`skip_tuning=True, skip_ml=True`). `scheduler.py` stays a one-line call.
+(`skip_tuning=True, skip_ml=True`). `run_due_weekly_learning_cycle` does the same for the
+weekly L2/L3 cycle (`skip_daily=True`). `run_due_learning_cycles` runs both phases in order;
+`scheduler.py` stays a one-line call.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from tradingagent.config.schemas import AppConfig
 from tradingagent.fx.calendar import fx_trading_day
-from tradingagent.learning.config import LearningConfig, load_learning_config
+from tradingagent.learning.config import LearningConfig, WeeklyConfig, load_learning_config
 from tradingagent.learning.jobs import LearningContext, run_learning_cycle
 from tradingagent.utils.timeutils import ensure_utc
 
@@ -36,13 +39,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DAILY_PREFIX = "L1-"
+WEEKLY_PREFIX = "L2-"
 
 
 class LearningSchedule:
     """Decides whether the daily L1 cycle should run, from the disk marker store."""
 
-    def __init__(self, log_path: Path | None) -> None:
+    def __init__(
+        self, log_path: Path | None, weekly: WeeklyConfig | None = None
+    ) -> None:
         self._log_path = Path(log_path) if log_path is not None else None
+        self._weekly = weekly if weekly is not None else WeeklyConfig()
 
     def _entries(self) -> list[dict[str, Any]]:
         """Every parsed entry in the log, oldest first."""
@@ -62,6 +69,27 @@ class LearningSchedule:
     def daily_marker_id(self, now: datetime) -> str:
         """Today's daily marker id: `L1-<FX trading day ISO date>`."""
         return f"{DAILY_PREFIX}{fx_trading_day(now).isoformat()}"
+
+    def _last_scheduled_moment(self, now: datetime) -> datetime:
+        """The latest weekly scheduled moment at or before `now`.
+
+        The slot recurs every week on `day_of_week` at `hour` (UTC). When this week's
+        slot has not arrived yet, fall back to last week's slot so the marker anchors on
+        the most recent scheduled moment — exactly one cycle per ISO week.
+        """
+        now = ensure_utc(now)
+        monday = now.date() - timedelta(days=now.isoweekday() - 1)  # Monday of now's ISO week
+        scheduled = monday + timedelta(days=self._weekly.day_of_week)
+        moment = datetime.combine(scheduled, time(self._weekly.hour), tzinfo=UTC)
+        if moment > now:
+            moment -= timedelta(days=7)  # this week's slot has not arrived yet -> last week's
+        return moment
+
+    def weekly_marker_id(self, now: datetime) -> str:
+        """The weekly marker id: `L2-<ISO year>-W<week>` of the most recent scheduled moment."""
+        moment = self._last_scheduled_moment(now)
+        iso = moment.isocalendar()
+        return f"{WEEKLY_PREFIX}{iso.year}-W{iso.week:02d}"
 
     def claimed(self, marker_id: str) -> bool:
         """True when the day is still claimed for `marker_id`.
@@ -195,3 +223,74 @@ def _run_due_learning_cycle(deps: Deps, now: datetime) -> None:
         schedule.release(marker_id, now)
         raise
     logger.info("Daily learning: %s", report.text())
+
+
+def run_due_weekly_learning_cycle(deps: Deps, now: datetime | None = None) -> None:
+    """Run the weekly L2/L3 cycle when this ISO week's slot is due and not yet claimed.
+
+    Safe to call on every `run_once` pass: claims this week's marker before running, does
+    nothing when the marker is already present, and never aborts the trading loop.
+    Learning can be switched off via `config/learning.yaml` (`enabled: false`).
+
+    A failing attempt releases its `started` claim with a `phase: failed` line so the week
+    can be retried on the next worker pass. A worker killed mid-cycle leaves only the
+    `started` line, so the week stays claimed (spec §8.2) and is not retried.
+    """
+    now = ensure_utc(now or deps.clock.now())
+    try:
+        _run_due_weekly_learning_cycle(deps, now)
+    except Exception:  # a failing learning cycle must never stop the trading loop
+        logger.exception("weekly learning cycle failed")
+
+
+def _run_due_weekly_learning_cycle(deps: Deps, now: datetime) -> None:
+    config, learning, config_dir = config_and_learning(deps)
+    if config is None or config_dir is None or learning is None:
+        logger.debug("weekly learning skipped: no config/config_dir available")
+        return
+    if not learning.enabled:
+        logger.info("weekly learning skipped: disabled in config/learning.yaml")
+        return
+    if deps.data_dir is None:
+        logger.debug("weekly learning skipped: no data_dir available")
+        return
+    if deps.overrides is None or deps.proposals is None or deps.registry is None:
+        logger.debug("weekly learning skipped: missing learning stores")
+        return
+    if deps.notify is None:
+        logger.debug("weekly learning skipped: no notifier available")
+        return
+    log_path = deps.data_dir / "learning_log.jsonl"
+    schedule = LearningSchedule(log_path, weekly=learning.weekly)
+    marker_id = schedule.weekly_marker_id(now)
+    if schedule.claimed(marker_id):
+        logger.debug("weekly learning already claimed for %s", marker_id)
+        return
+    if not schedule.claim(marker_id, now):
+        return  # claim failed (logged): skip running an unmarkable cycle
+    ctx = LearningContext(
+        config=config,
+        learning=learning,
+        store=deps.store,
+        overrides=deps.overrides,
+        proposals=deps.proposals,
+        registry=deps.registry,
+        notifier=deps.notify,
+        now=now,
+        config_dir=config_dir,
+        archive=deps.archive,
+        log_path=log_path,
+        run_id=marker_id,
+    )
+    try:
+        report = run_learning_cycle(ctx, skip_daily=True, skip_tuning=False, skip_ml=False)
+    except Exception:
+        schedule.release(marker_id, now)
+        raise
+    logger.info("Weekly learning: %s", report.text())
+
+
+def run_due_learning_cycles(deps: Deps, now: datetime | None = None) -> None:
+    """Run the daily L1 phase, then the weekly L2/L3 phase (spec §4.1, §8.2)."""
+    run_due_learning_cycle(deps, now)
+    run_due_weekly_learning_cycle(deps, now)

@@ -42,6 +42,13 @@ class MlConfig(_Strict):
     shadow_min_signals: int = Field(default=100, ge=20)
 
 
+class WeeklyConfig(_Strict):
+    """When the weekly L2/L3 cycle becomes due. Saturday is the forex week's quiet window."""
+
+    day_of_week: int = Field(default=5, ge=0, le=6)  # 0=Monday .. 6=Sunday (Saturday=5)
+    hour: int = Field(default=4, ge=0, le=23)  # UTC hour the cycle becomes due
+
+
 class HistorySource(_Strict):
     path: str
     format: str = "generic"
@@ -61,6 +68,7 @@ class LearningConfig(_Strict):
     tune_symbol: str | None = None
     tuner: TunerConfig = Field(default_factory=TunerConfig)
     ml: MlConfig = Field(default_factory=MlConfig)
+    weekly: WeeklyConfig = Field(default_factory=WeeklyConfig)
 
 
 def load_learning_config(config_dir: Path) -> LearningConfig:

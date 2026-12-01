@@ -85,6 +85,32 @@ def lines(report) -> str:
     return "\n".join(report.lines)
 
 
+# ---------------------------------------------------------------- skip_daily (weekly L2/L3 phase)
+
+
+def test_skip_daily_runs_tuning_and_ml_only(tmp_path: Path) -> None:
+    """skip_daily=True omits the L1 steps; tuning and ML still run (or report not-ready)."""
+    ctx = make_ctx(tmp_path, learning=LearningConfig(tuner=TUNER))
+    report = run_learning_cycle(ctx, skip_daily=True, skip_ml=True)
+    text = lines(report)
+    assert "Analytics:" not in text  # no L1 step in the weekly phase
+    assert "Tuning trend_pullback: no history yet" in text  # tuning step still ran
+
+    # The daily path (default flags) still produces an Analytics line.
+    daily_report = run_learning_cycle(
+        make_ctx(tmp_path, learning=LearningConfig(tuner=TUNER)), skip_ml=True
+    )
+    assert any(line.startswith("Analytics:") for line in daily_report.lines)
+
+
+def test_default_flags_unchanged(tmp_path: Path) -> None:
+    """With all flags at their defaults the cycle still runs the full L1 stack."""
+    ctx = make_ctx(tmp_path, learning=LearningConfig(tuner=TUNER))
+    report = run_learning_cycle(ctx)  # skip_daily/skip_tuning/skip_ml all False
+    assert any(line.startswith("Analytics:") for line in report.lines)
+    assert "Tuning trend_pullback: no history yet" in lines(report)
+
+
 # ---------------------------------------------------------------- analytics
 def test_cycle_demotes_a_significantly_losing_strategy(tmp_path: Path) -> None:
     ctx = make_ctx(tmp_path)
