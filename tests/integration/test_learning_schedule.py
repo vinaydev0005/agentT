@@ -8,6 +8,7 @@ never tuning and never ML. A failing cycle never aborts the worker.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -23,7 +24,7 @@ from tradingagent.engine.learning_schedule import (
 from tradingagent.engine.scheduler import CandleScheduler, run_once
 from tradingagent.guards.kill_switch import KillSwitch
 from tradingagent.learning.config import LearningConfig
-from tradingagent.learning.jobs import LearningContext, load_frames
+from tradingagent.learning.jobs import LearningContext, load_frames, run_learning_cycle
 from tradingagent.learning.overrides import OverrideStore
 from tradingagent.learning.proposals import PENDING, ProposalStore
 from tradingagent.learning.registry import ModelRegistry
@@ -143,6 +144,80 @@ def test_mid_cycle_handover_skips_the_day(tmp_path: Path) -> None:
     # New process sees the marker and skips.
     run_once(deps, scheduler(), clock.now())
     assert len(log_entries(tmp_path)) == 1  # no completion entry added
+
+
+def test_failed_cycle_releases_claim_and_retries_next_pass(tmp_path: Path, monkeypatch) -> None:
+    """A failed attempt releases its claim so the next pass retries the day.
+
+    The cycle raises on the first pass (claim released with phase: failed), then succeeds on
+    the second pass. The log must show started → failed → started → done for the marker.
+    """
+    clock = FakeClock(BAR)
+    deps = build_deps(tmp_path, clock)
+    schedule = LearningSchedule(deps.data_dir / "learning_log.jsonl")
+    marker_id = schedule.daily_marker_id(clock.now())
+
+    calls = {"n": 0}
+    real_cycle = run_learning_cycle
+
+    def maybe_boom(ctx, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("transient failure")
+        return real_cycle(ctx, **kwargs)
+
+    monkeypatch.setattr(
+        "tradingagent.engine.learning_schedule.run_learning_cycle",
+        maybe_boom,
+        raising=True,
+    )
+
+    run_once(deps, scheduler(), clock.now())  # fails → claim released with phase: failed
+    run_once(deps, scheduler(), clock.now())  # retries → cycle completes
+
+    entries = [json.loads(line) for line in log_entries(tmp_path)]
+    mine = [e for e in entries if e.get("run_id") == marker_id]
+    assert calls["n"] == 2  # cycle ran twice: once failed, once succeeded
+    phases = [e.get("phase") for e in mine]
+    assert phases == ["started", "failed", "started", None]
+    # The successful pass wrote a completion line (no phase field) as the last entry.
+    assert "phase" not in mine[-1]
+
+
+def test_completed_day_stays_claimed(tmp_path: Path, monkeypatch) -> None:
+    """A day that already completed stays claimed even if a later pass raises before claiming.
+
+    Run once to completion (claim + done). Then make run_learning_cycle raise and run again:
+    since `claimed()` decides from the last entry (a completion, no phase -> done), the pass
+    never writes `started`, never releases, and does not flip the completed day back to open.
+    """
+    clock = FakeClock(BAR)
+    deps = build_deps(tmp_path, clock)
+    schedule = LearningSchedule(deps.data_dir / "learning_log.jsonl")
+    marker_id = schedule.daily_marker_id(clock.now())
+
+    run_once(deps, scheduler(), clock.now())
+    assert len(log_entries(tmp_path)) == 2  # started + done
+
+    calls = {"n": 0}
+
+    def boom(ctx):
+        calls["n"] += 1
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(
+        "tradingagent.engine.learning_schedule.run_learning_cycle",
+        boom,
+        raising=True,
+    )
+
+    run_once(deps, scheduler(), clock.now())  # skipped (day already claimed): does not release
+    assert calls["n"] == 0  # run_learning_cycle never reached
+
+    entries = [json.loads(line) for line in log_entries(tmp_path)]
+    mine = [e for e in entries if e.get("run_id") == marker_id]
+    phases = [e.get("phase") for e in mine]
+    assert phases == ["started", None]  # claim + original completion; nothing new added
 
 
 def test_restarted_process_does_not_repeat_the_day(tmp_path: Path) -> None:

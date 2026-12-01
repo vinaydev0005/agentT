@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +28,7 @@ from tradingagent.config.schemas import AppConfig
 from tradingagent.fx.calendar import fx_trading_day
 from tradingagent.learning.config import LearningConfig, load_learning_config
 from tradingagent.learning.jobs import LearningContext, run_learning_cycle
+from tradingagent.utils.timeutils import ensure_utc
 
 if TYPE_CHECKING:
     from tradingagent.pipeline.orchestrator import Deps
@@ -63,8 +64,20 @@ class LearningSchedule:
         return f"{DAILY_PREFIX}{fx_trading_day(now).isoformat()}"
 
     def claimed(self, marker_id: str) -> bool:
-        """True when any log entry already carries `marker_id` as its run id."""
-        return any(str(entry.get("run_id")) == marker_id for entry in self._entries())
+        """True when the day is still claimed for `marker_id`.
+
+        The decision comes from the **last** log entry carrying `marker_id` as its run id:
+        a missing `phase` (a completion line from `_log`) means the day ran and stays claimed;
+        `phase: "started"` means a mid-cycle handover and stays claimed (spec §8.2);
+        `phase: "failed"` releases the claim so a later worker pass can retry the day.
+        """
+        last: dict[str, Any] | None = None
+        for entry in self._entries():
+            if str(entry.get("run_id")) == marker_id:
+                last = entry
+        if last is None:
+            return False
+        return str(last.get("phase")) != "failed"
 
     def claim(self, marker_id: str, now: datetime) -> bool:
         """Append a `started` claim line for `marker_id`; return whether it was written.
@@ -87,6 +100,27 @@ class LearningSchedule:
             logger.exception("daily learning claim for %s failed: %s", marker_id, exc)
             return False
 
+    def release(self, marker_id: str, now: datetime) -> bool:
+        """Append a `phase: failed` line for `marker_id`, releasing the claim.
+
+        A failed learning cycle abandons its `started` claim so the day can be retried on
+        the next worker pass. Returns whether the line was written.
+        """
+        if self._log_path is None:
+            logger.error("cannot release daily learning claim: no log path configured")
+            return False
+        try:
+            self._log_path.parent.mkdir(parents=True, exist_ok=True)
+            with self._log_path.open("a", encoding="utf-8") as handle:
+                handle.write(
+                    json.dumps({"at": now.isoformat(), "run_id": marker_id, "phase": "failed"})
+                    + "\n"
+                )
+            return True
+        except OSError as exc:
+            logger.exception("daily learning release for %s failed: %s", marker_id, exc)
+            return False
+
 
 def config_and_learning(
     deps: Deps,
@@ -102,12 +136,16 @@ def run_due_learning_cycle(deps: Deps, now: datetime | None = None) -> None:
     """Run the daily L1 learning cycle if today's marker is not already claimed.
 
     Safe to call on every `run_once` pass: claims today's marker before running, does
-    nothing when the marker is already present, and swallows every exception so a failing
-    learning cycle never aborts the trading loop. Learning can be switched off via
-    `config/learning.yaml` (`enabled: false`).
+    nothing when the marker is already present, and never aborts the trading loop.
+    Learning can be switched off via `config/learning.yaml` (`enabled: false`).
+
+    A failing attempt releases its `started` claim with a `phase: failed` line so the day
+    can be retried on the next worker pass. A worker killed mid-cycle leaves only the
+    `started` line, so the day stays claimed (spec §8.2) and is not retried.
     """
+    now = ensure_utc(now or deps.clock.now())
     try:
-        _run_due_learning_cycle(deps, now or datetime.now(UTC))
+        _run_due_learning_cycle(deps, now)
     except Exception:  # a failing learning cycle must never stop the trading loop
         logger.exception("daily learning cycle failed")
 
@@ -151,5 +189,9 @@ def _run_due_learning_cycle(deps: Deps, now: datetime) -> None:
         log_path=log_path,
         run_id=marker_id,
     )
-    report = run_learning_cycle(ctx, skip_tuning=True, skip_ml=True)
+    try:
+        report = run_learning_cycle(ctx, skip_tuning=True, skip_ml=True)
+    except Exception:
+        schedule.release(marker_id, now)
+        raise
     logger.info("Daily learning: %s", report.text())
