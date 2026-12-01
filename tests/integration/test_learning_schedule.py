@@ -1,9 +1,9 @@
 """The daily L1 learning cycle runs unattended once per FX trading day in the worker.
 
 The daily trigger fires from the `run_once` code path (worker), reads `learning_log.jsonl` as
-its marker store, and runs `run_learning_cycle(skip_tuning=True, skip_ml=True)` — analytics,
-health and shadow review only, never tuning and never ML. A failing cycle never aborts the
-worker.
+its marker store, claims today's marker *before* running `run_learning_cycle` so a mid-cycle
+handover cannot double-run it, and runs only L1 steps (analytics, health, shadow review) —
+never tuning and never ML. A failing cycle never aborts the worker.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ from tradingagent.adapters.notify.console import RecordingNotifier
 from tradingagent.adapters.storage.candle_archive import CandleArchive
 from tradingagent.adapters.storage.memory_store import InMemoryStore
 from tradingagent.config.loader import load_config
-from tradingagent.domain.models import Side, Signal
 from tradingagent.engine.learning_schedule import (
     LearningSchedule,
     run_due_learning_cycle,
@@ -24,7 +23,7 @@ from tradingagent.engine.learning_schedule import (
 from tradingagent.engine.scheduler import CandleScheduler, run_once
 from tradingagent.guards.kill_switch import KillSwitch
 from tradingagent.learning.config import LearningConfig
-from tradingagent.learning.jobs import LearningContext, load_frames, run_learning_cycle
+from tradingagent.learning.jobs import LearningContext, load_frames
 from tradingagent.learning.overrides import OverrideStore
 from tradingagent.learning.proposals import PENDING, ProposalStore
 from tradingagent.learning.registry import ModelRegistry
@@ -36,25 +35,8 @@ REAL_CONFIG = Path(__file__).resolve().parents[2] / "config"
 
 # 21:45 UTC is 16:45 New York: still the trading day of 18 Nov (it rolls at 17:00).
 BAR = datetime(2024, 11, 18, 21, 45, tzinfo=UTC)
-# 12:00 UTC on 19 Nov is 07:00 New York: still a DIFFERENT trading day (Nov 19).
+# 12:00 UTC on 19 Nov is 07:00 New York: a DIFFERENT trading day (Nov 19).
 NEXT_DAY = datetime(2024, 11, 19, 12, 0, tzinfo=UTC)
-
-
-def make_signal(at: datetime, *, mode: str = "shadow") -> Signal:
-    return Signal(
-        timestamp=at,
-        symbol="EUR_USD",
-        market="forex",
-        timeframe="15m",
-        strategy="trend_pullback",
-        strategy_version="1.0.0",
-        side=Side.BUY,
-        entry=1.0935,
-        stop_loss=1.0928,
-        take_profit=1.0949,
-        reason="test",
-        mode=mode,
-    )
 
 
 class NoData:
@@ -92,24 +74,6 @@ def build_deps(tmp_path: Path, clock: FakeClock) -> Deps:
     )
 
 
-def build_ctx(tmp_path: Path, clock: FakeClock) -> LearningContext:
-    data_dir = tmp_path / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    return LearningContext(
-        config=load_config(REAL_CONFIG),
-        learning=LearningConfig(),
-        store=InMemoryStore(),
-        overrides=OverrideStore(data_dir / "overrides.json"),
-        proposals=ProposalStore(data_dir / "proposals"),
-        registry=ModelRegistry(data_dir / "models"),
-        notifier=RecordingNotifier(),
-        now=clock.now(),
-        config_dir=REAL_CONFIG,
-        archive=CandleArchive(data_dir / "candles"),
-        log_path=data_dir / "learning_log.jsonl",
-    )
-
-
 def log_entries(tmp_path: Path) -> list:
     path = tmp_path / "data" / "learning_log.jsonl"
     if not path.is_file():
@@ -117,63 +81,68 @@ def log_entries(tmp_path: Path) -> list:
     return [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
+def marker_for(now: datetime) -> str:
+    from tradingagent.fx.calendar import fx_trading_day
+
+    return f"L1-{fx_trading_day(now).isoformat()}"
+
+
 def scheduler() -> CandleScheduler:
     return CandleScheduler(["EUR_USD"], ["15m"])
-
-
-# ---------------------------------------------------------------- schedule decision
-
-
-def test_schedule_runs_once_per_fx_trading_day(tmp_path: Path) -> None:
-    """Two calls on the same FX trading day run once; a second call skips."""
-    ctx = build_ctx(tmp_path, FakeClock(BAR))
-    run_learning_cycle(ctx, skip_tuning=True, skip_ml=True)
-
-    schedule = LearningSchedule(tmp_path / "data" / "learning_log.jsonl")
-    assert schedule.should_run_daily(BAR) is False  # already ran today
-
-
-def test_schedule_runs_on_next_trading_day(tmp_path: Path) -> None:
-    """BAR (Nov 18 trading day) and NEXT_DAY (Nov 19 trading day) are two runs."""
-    schedule = LearningSchedule(tmp_path / "data" / "learning_log.jsonl")
-    assert schedule.should_run_daily(BAR) is True  # nothing has run yet
-
-    ctx = build_ctx(tmp_path, FakeClock(BAR))
-    run_learning_cycle(ctx, skip_tuning=True, skip_ml=True)
-
-    schedule2 = LearningSchedule(tmp_path / "data" / "learning_log.jsonl")
-    assert schedule2.should_run_daily(BAR) is False  # same day: skip
-    assert schedule2.should_run_daily(NEXT_DAY) is True  # next trading day: run
 
 
 # ---------------------------------------------------------------- full trigger via run_once
 
 
 def test_daily_trigger_runs_once_per_day(tmp_path: Path) -> None:
-    """run_once runs the learning cycle once per FX trading day; a second pass skips."""
+    """run_once claims today's marker then runs once per FX trading day; a second pass skips.
+
+    A successful day writes two log lines: the `started` claim and the `done` completion.
+    """
     clock = FakeClock(BAR)
     deps = build_deps(tmp_path, clock)
     run_once(deps, scheduler(), clock.now())
-    assert len(log_entries(tmp_path)) == 1
+    count_before = len(log_entries(tmp_path))
+    assert count_before == 2  # claim + completion
 
-    # Same trading day, second pass: must not run again.
+    # Same trading day, second pass: marker already claimed -> skip, no new lines.
     run_once(deps, scheduler(), clock.now())
-    assert len(log_entries(tmp_path)) == 1
+    assert len(log_entries(tmp_path)) == count_before
 
 
 def test_daily_trigger_runs_on_next_trading_day(tmp_path: Path) -> None:
     clock = FakeClock(BAR)
     deps = build_deps(tmp_path, clock)
     run_once(deps, scheduler(), clock.now())
-    assert len(log_entries(tmp_path)) == 1
+    count_before = len(log_entries(tmp_path))
+    assert count_before == 2
 
     clock.set(NEXT_DAY)
     deps2 = build_deps(tmp_path, clock)
     run_once(deps2, scheduler(), clock.now())
-    assert len(log_entries(tmp_path)) == 2  # one per trading day
+    assert len(log_entries(tmp_path)) == count_before + 2  # claim + completion for new day
 
 
-# ---------------------------------------------------------------- restart / handover
+# ---------------------------------------------------------------- handover (claim before run)
+
+
+def test_mid_cycle_handover_skips_the_day(tmp_path: Path) -> None:
+    """A process that wrote the claim but never completed the cycle blocks a rerun.
+
+    Simulate a killed worker: write only the claim line (`phase: started`) with today's
+    marker id, then a brand-new process must NOT run the cycle again (the day is skipped).
+    """
+    clock = FakeClock(BAR)
+    deps = build_deps(tmp_path, clock)
+    schedule = LearningSchedule(deps.data_dir / "learning_log.jsonl")
+    marker_id = schedule.daily_marker_id(clock.now())
+    # Killed mid-cycle: claim written, completion never written.
+    schedule.claim(marker_id, clock.now())
+    assert len(log_entries(tmp_path)) == 1
+
+    # New process sees the marker and skips.
+    run_once(deps, scheduler(), clock.now())
+    assert len(log_entries(tmp_path)) == 1  # no completion entry added
 
 
 def test_restarted_process_does_not_repeat_the_day(tmp_path: Path) -> None:
@@ -181,12 +150,12 @@ def test_restarted_process_does_not_repeat_the_day(tmp_path: Path) -> None:
     clock = FakeClock(BAR)
     deps = build_deps(tmp_path, clock)
     run_once(deps, scheduler(), clock.now())
-    assert len(log_entries(tmp_path)) == 1
+    assert len(log_entries(tmp_path)) == 2
 
     # Same trading day, brand-new Deps ("restarted process") on the same data dir.
     restarted = build_deps(tmp_path, clock)
     run_once(restarted, scheduler(), clock.now())
-    assert len(log_entries(tmp_path)) == 1
+    assert len(log_entries(tmp_path)) == 2
 
 
 # ---------------------------------------------------------------- L1 only
@@ -222,7 +191,7 @@ def test_failing_learning_cycle_does_not_raise(tmp_path: Path, monkeypatch) -> N
     run_due_learning_cycle(deps, clock.now())
 
 
-# seeded archive keeps mid-only OHLC, learning frames carry a spread
+# ---------------------------------------------------------------- seeded archive: mid-only OHLC
 
 
 def test_seeded_archive_keeps_mid_only_and_learning_frames_carry_spread(tmp_path: Path) -> None:
