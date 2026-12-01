@@ -26,7 +26,7 @@ from tradingagent.adapters.notify.telegram import TelegramNotifier
 from tradingagent.adapters.notify.telegram_commands import TelegramCommands
 from tradingagent.adapters.storage.candle_archive import CandleArchive
 from tradingagent.adapters.storage.sqlite_store import SQLiteStore
-from tradingagent.config.schemas import AppConfig, MarketConfig, Mode
+from tradingagent.config.schemas import AppConfig, MarketConfig, Mode, RiskConfig
 from tradingagent.domain.errors import ConfigError
 from tradingagent.engine.commands import CommandHandler
 from tradingagent.engine.scheduler import CandleScheduler
@@ -71,6 +71,24 @@ class LiveSetup:
     proposals: ProposalStore
     registry: ModelRegistry
     commands: CommandHandler
+
+
+def _account_equity(risk: RiskConfig, env: Mapping[str, str]) -> float:
+    """The account balance the sizes are calculated from.
+
+    The balance lives in a GitHub Secret (`ACCOUNT_EQUITY` by default); the configured
+    fallback keeps the agent running before that secret is set.
+    """
+    raw = env.get(risk.equity_env)
+    if raw is None or not raw.strip():
+        return risk.equity_fallback
+    try:
+        equity = float(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{risk.equity_env} must be a number, got {raw!r}") from exc
+    if equity <= 0:
+        raise ConfigError(f"{risk.equity_env} must be positive, got {equity}")
+    return equity
 
 
 def build_risk_chain(config: AppConfig) -> RiskChain:
@@ -269,13 +287,11 @@ def build_live(
         ]
     )
     kill_flag = data_dir / "KILL_SWITCH"
-    # Get account equity from environment (GitHub Secret) with fallback
-    account_equity = float(env.get("ACCOUNT_EQUITY", "100.0"))
-    symbols = config.symbols.forex.symbols
-    account_currency = symbols[0].split("_")[1] if symbols else "USD"
-    # Override from config if specified
-    if hasattr(config.settings, "account_currency"):
-        account_currency = config.settings.account_currency
+    # The account the sizes are calculated for: the equity comes from the GitHub Secret
+    # (ACCOUNT_EQUITY by default), and the configured fallback keeps the agent running
+    # before that secret is set.
+    account_equity = _account_equity(config.risk, env)
+    account_currency = config.risk.account_currency
 
     archive = CandleArchive(data_dir / "candles")
     deps = Deps(
@@ -296,6 +312,7 @@ def build_live(
         account_currency=account_currency,
         risk_per_trade_pct=config.risk.risk_per_trade_pct,
         max_stop_distance_atr=config.risk.max_stop_distance_atr,
+        lot_step_units=config.risk.lot_step_units,
     )
 
     # Seed archive with deep history on first run (no 15m files yet)

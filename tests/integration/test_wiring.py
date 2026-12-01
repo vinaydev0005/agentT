@@ -24,11 +24,15 @@ def make_config(
     strategy_mode="shadow",
     enabled=True,
     params="",
+    account_currency="USD",
+    lot_step_units=1000,
 ) -> Path:
     d = tmp_path / "cfg"
     d.mkdir()
-    for name in ("risk.yaml",):
-        (d / name).write_text((REAL_CONFIG / name).read_text())
+    risk = (REAL_CONFIG / "risk.yaml").read_text()
+    risk = risk.replace("account_currency: USD", f"account_currency: {account_currency}")
+    risk = risk.replace("lot_step_units: 1000", f"lot_step_units: {lot_step_units}")
+    (d / "risk.yaml").write_text(risk)
     (d / "settings.yaml").write_text(f"mode: {mode}\n")
     symbols = (
         "forex:\n  enabled: true\n"
@@ -80,6 +84,25 @@ def test_telegram_is_used_when_configured(tmp_path: Path) -> None:
     env = {**ENV, "TELEGRAM_BOT_TOKEN": "t", "TELEGRAM_CHAT_ID": "1"}
     setup, _ = build(tmp_path, make_config(tmp_path), env)
     assert isinstance(setup.deps.notify, TelegramNotifier)
+
+
+def test_the_equity_comes_from_the_secret_and_the_currency_from_the_config(tmp_path: Path) -> None:
+    env = {**ENV, "ACCOUNT_EQUITY": "2500"}
+    setup, _ = build(tmp_path, make_config(tmp_path, account_currency="INR"), env)
+    assert setup.deps.account_equity == 2500.0
+    assert setup.deps.account_currency == "INR"
+    assert setup.deps.lot_step_units == 1000
+
+
+def test_the_configured_fallback_equity_keeps_the_agent_running(tmp_path: Path) -> None:
+    setup, _ = build(tmp_path, make_config(tmp_path))
+    assert setup.deps.account_equity == 100.0  # equity_fallback from risk.yaml
+
+
+def test_a_bad_equity_secret_stops_the_startup(tmp_path: Path) -> None:
+    env = {**ENV, "ACCOUNT_EQUITY": "not a number"}
+    with pytest.raises(ConfigError, match="ACCOUNT_EQUITY"):
+        build(tmp_path, make_config(tmp_path), env)
 
 
 @pytest.mark.parametrize(

@@ -6,3 +6,11 @@ daily_loss_limit_r: 3
 consecutive_loss_pause: 4
 cooldown_candles: 4
 max_stop_distance_atr: 4
+# The account the sizes are calculated for (USD | INR | EUR | ...)
+account_currency: USD
+# The broker's minimum step: 1,000 units = 0.01 lot at 100,000 units per lot
+lot_step_units: 1000
+# The equity comes from this environment variable (the ACCOUNT_EQUITY GitHub Secret);
+# until that secret is set the fallback below keeps the agent running.
+equity_env: ACCOUNT_EQUITY
+equity_fallback: 100

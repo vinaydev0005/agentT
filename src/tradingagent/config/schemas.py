@@ -36,6 +36,10 @@ class RiskConfig(_Strict):
     consecutive_loss_pause: int = Field(ge=1)
     cooldown_candles: int = Field(ge=0)
     max_stop_distance_atr: float = Field(gt=0)
+    account_currency: str = "USD"  # the currency the equity is held in
+    lot_step_units: int = Field(default=1000, ge=1)  # broker's minimum step (0.01 lot)
+    equity_env: str = "ACCOUNT_EQUITY"  # the secret that carries the balance
+    equity_fallback: float = Field(default=100.0, gt=0)  # used until the secret is set
 
 
 class MarketConfig(_Strict):
