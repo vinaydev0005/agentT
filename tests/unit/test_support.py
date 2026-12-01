@@ -76,7 +76,14 @@ def test_registry() -> None:
 
 def test_format_signal_contains_key_fields() -> None:
     text = format_signal(make(confidence=0.72))
-    for token in ("BUY", "EUR_USD", "Entry: 1.1", "SL:", "TP:", "R:R    2.00", "Confidence: 72%"):
+    for token in (
+        "EUR_USD BUY",
+        "Entry 1.10000",
+        "SL 1.09000",
+        "TP 1.12000",
+        "(R:R 2.0)",
+        "Confidence: 72%",
+    ):
         assert token in text
 
 

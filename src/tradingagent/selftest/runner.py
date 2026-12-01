@@ -18,7 +18,7 @@ from tradingagent.adapters.data.replay_provider import ReplayProvider
 from tradingagent.adapters.data.twelvedata_provider import parse_time_series
 from tradingagent.adapters.data.yahoo_provider import parse_chart
 from tradingagent.adapters.notify.console import RecordingNotifier
-from tradingagent.adapters.notify.formatting import format_signal
+from tradingagent.adapters.notify.formatting import SignalContext, format_signal
 from tradingagent.adapters.storage.memory_store import InMemoryStore
 from tradingagent.adapters.storage.sqlite_store import SQLiteStore
 from tradingagent.backtest.runner import run_replay
@@ -207,7 +207,7 @@ def check_notifier_format(_: Path | None) -> CheckResult:
     result = run_replay(deps, clock, provider, GOLDEN_SYMBOL, GOLDEN_TIMEFRAME)
     if not result.signals:
         return CheckResult("notifier_format", False, "no signal to format")
-    text = format_signal(result.signals[0])
+    text = format_signal(result.signals[0], SignalContext(now=clock.now()))
     ok = all(token in text for token in ("BUY", "EUR_USD", "Entry", "SL", "TP"))
     return CheckResult("notifier_format", ok, "" if ok else "message missing fields")
 

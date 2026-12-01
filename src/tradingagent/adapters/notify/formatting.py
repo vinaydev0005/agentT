@@ -1,26 +1,137 @@
-"""Human-readable signal messages."""
+"""Human-readable signal messages.
+
+The layout follows spec §6.5: every number the trader needs to act, plus the two that
+matter for honesty - the age of the bar that produced the signal, and whether the spread
+is assumed or quoted.
+
+    EUR_USD BUY  [trend_pullback]
+    Entry 1.09350   SL 1.09280   TP 1.09490   (R:R 1.9)
+    Bar closed 21:45 UTC · sent 22:03 (18 min old)
+    Risk 0.50% of $100 = $0.50 · Size 1,000 units (0.010 lots)
+    Spread 1.1 pips (assumed)
+
+The account facts (balance, currency), the moment the message is sent and the spread of
+the bar are not part of the signal itself, so the caller passes them in `SignalContext`.
+"""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
 from tradingagent.domain.models import Signal
+from tradingagent.fx.pips import default_spec, price_to_pips
+from tradingagent.utils.timeutils import ensure_utc
+
+UNITS_PER_LOT = 100_000  # units per standard lot
+
+DOT = "·"  # separates the facts on a line
+DASH = "—"  # introduces a disclosure
+WARNING = "⚠️"  # marks the signal-only notice
+
+_CURRENCY_SYMBOLS = {
+    "USD": "$",
+    "EUR": "€",
+    "GBP": "£",
+    "JPY": "¥",
+    "INR": "₹",
+}
 
 
-def _price(value: float) -> str:
-    return f"{value:.5f}".rstrip("0").rstrip(".") if value < 1000 else f"{value:,.2f}"
+@dataclass(frozen=True, slots=True)
+class SignalContext:
+    """The account and market facts a message needs beyond the signal itself.
+
+    `equity` and `currency` describe the account (the GitHub secret and the config),
+    `now` is the moment the message goes out, `spread_pips` is the spread of the bar that
+    triggered the signal and `target_units` is the size the broker's lot step replaced.
+    """
+
+    equity: float | None = None
+    currency: str = "USD"
+    now: datetime | None = None
+    spread_pips: float | None = None
+    spread_is_assumed: bool = False
+    target_units: int | None = None
+    lot_step_units: int = 1000
 
 
-def format_signal(signal: Signal) -> str:
-    risk_pct = signal.risk_distance / signal.entry * 100
-    reward_pct = signal.reward_distance / signal.entry * 100
+def _decimals(symbol: str) -> int:
+    """Quote precision: 5 for EUR_USD, 3 for USD_JPY."""
+    return -default_spec(symbol).pip_location + 1
+
+
+def _price(value: float, decimals: int) -> str:
+    return f"{value:.{decimals}f}"
+
+
+def _money(amount: float, currency: str) -> str:
+    code = currency.upper()
+    symbol = _CURRENCY_SYMBOLS.get(code)
+    if symbol is None:
+        return f"{code} {amount:,.2f}"
+    return f"{symbol}{amount:,.2f}"
+
+
+def _balance(equity: float, currency: str) -> str:
+    code = currency.upper()
+    symbol = _CURRENCY_SYMBOLS.get(code, f"{code} ")
+    if float(equity).is_integer():
+        return f"{symbol}{equity:,.0f}"
+    return f"{symbol}{equity:,.2f}"
+
+
+def _age_minutes(bar: datetime, now: datetime) -> int:
+    """Minutes between the bar's close and now; never negative."""
+    return max(int((now - bar).total_seconds() // 60), 0)
+
+
+def format_signal(signal: Signal, ctx: SignalContext | None = None) -> str:
+    """The message the trader acts on.
+
+    The risk that is reported is the real one - what the position risks after the broker's
+    lot step has been applied - not the budget it was calculated from.
+    """
+    context = ctx if ctx is not None else SignalContext()
+    spec = default_spec(signal.symbol)
+    decimals = _decimals(signal.symbol)
+    # Live callers pass the injected clock; the fallback only serves standalone formatting.
+    now = ensure_utc(context.now if context.now is not None else datetime.now(UTC))
+    bar = ensure_utc(signal.timestamp)
+
     lines = [
-        f"{signal.side.value} {signal.symbol} ({signal.timeframe})  [{signal.strategy}]",
-        f"Entry: {_price(signal.entry)}",
-        f"SL:    {_price(signal.stop_loss)}  (-{risk_pct:.2f}%)",
-        f"TP:    {_price(signal.take_profit)}  (+{reward_pct:.2f}%)",
-        f"R:R    {signal.risk_reward:.2f}",
-        f"Reason: {signal.reason}",
-        f"Time (UTC): {signal.timestamp:%Y-%m-%d %H:%M}",
+        f"{signal.symbol} {signal.side.value}  [{signal.strategy}]",
+        f"Entry {_price(signal.entry, decimals)}   SL {_price(signal.stop_loss, decimals)}   "
+        f"TP {_price(signal.take_profit, decimals)}   (R:R {signal.risk_reward:.1f})",
+        f"Bar closed {bar:%H:%M} UTC {DOT} sent {now:%H:%M} ({_age_minutes(bar, now)} min old)",
     ]
+
+    if signal.units > 0:
+        size = f"{signal.units:,} units ({signal.units / UNITS_PER_LOT:.3f} lots)"
+        risk = ""
+        if context.equity is not None and context.equity > 0 and signal.risk_pct > 0:
+            amount = context.equity * signal.risk_pct / 100.0
+            risk = (
+                f"Risk {signal.risk_pct:.2f}% of "
+                f"{_balance(context.equity, context.currency)}"
+                f" = {_money(amount, context.currency)} {DOT} "
+            )
+        line = f"{risk}Size {size}"
+        if context.target_units is not None and context.target_units < signal.units:
+            line += (
+                f" {DASH} target was {context.target_units:,} units, raised to the "
+                f"{context.lot_step_units:,}-unit minimum"
+            )
+        lines.append(line)
+
+    pips = price_to_pips(spec, signal.risk_distance)
+    lines.append(f"Stop distance {pips:.1f} pips ({_price(signal.risk_distance, decimals)})")
+
+    if context.spread_pips is not None:
+        qualifier = "assumed" if context.spread_is_assumed else "quoted"
+        lines.append(f"Spread {context.spread_pips:.1f} pips ({qualifier})")
     if signal.confidence is not None:
-        lines.insert(5, f"Confidence: {signal.confidence:.0%}")
+        lines.append(f"Confidence: {signal.confidence:.0%}")
+    lines.append(f"Reason: {signal.reason}")
+    lines.append(f"{WARNING} Signal only {DASH} no auto-trade. You decide.")
     return "\n".join(lines)

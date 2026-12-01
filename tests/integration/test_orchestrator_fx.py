@@ -81,7 +81,7 @@ def test_trend_pullback_signal_through_the_full_pipeline() -> None:
     deps, clock, notifier, store, _ = pullback_deps()
     signals = on_candle_closed(crossing_event(clock), deps)
     assert len(signals) == 1 and signals[0].side.value == "BUY"
-    assert store.all_signals() == signals and "BUY EUR_USD" in notifier.messages[0][1]
+    assert store.all_signals() == signals and "EUR_USD BUY" in notifier.messages[0][1]
 
 
 def test_no_signal_without_higher_timeframe_data_and_admin_is_told() -> None:

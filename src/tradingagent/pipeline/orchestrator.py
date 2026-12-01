@@ -13,7 +13,7 @@ from typing import Literal
 
 import pandas as pd
 
-from tradingagent.adapters.notify.formatting import format_signal
+from tradingagent.adapters.notify.formatting import SignalContext, format_signal
 from tradingagent.adapters.storage.candle_archive import CandleArchive
 from tradingagent.domain.events import (
     CandleClosed,
@@ -29,7 +29,7 @@ from tradingagent.domain.models import PortfolioState, Signal, StrategyContext
 from tradingagent.evaluation.outcome_tracker import resolve_signal
 from tradingagent.filters.chain import FilterChain
 from tradingagent.fx.calendar import FxCalendar
-from tradingagent.fx.pips import default_spec
+from tradingagent.fx.pips import default_spec, price_to_pips
 from tradingagent.fx.sizing import (
     floor_to_lot_step,
     quote_to_account_rate,
@@ -139,11 +139,20 @@ def _admin(d: Deps, message: str) -> None:
         logger.exception("admin notification failed")
 
 
+@dataclass(frozen=True, slots=True)
+class SizedSignal:
+    """A position size, the risk it carries and the size it was calculated from."""
+
+    units: int
+    risk_pct: float
+    target_units: int
+
+
 def _size_signal(
     signal: Signal,
     d: Deps,
     lot_step_units: int = 1000,
-) -> tuple[int, float] | None:
+) -> SizedSignal | None:
     """Position size in units and the risk it carries, in percent of equity.
 
     The size is floored to the broker's lot step; a target below one step is raised to the
@@ -172,7 +181,26 @@ def _size_signal(
     if units <= 0:
         return None
     risk = risk_for_units(units, signal.risk_distance, quote_to_account)
-    return units, risk / d.account_equity * 100.0
+    return SizedSignal(
+        units=units,
+        risk_pct=risk / d.account_equity * 100.0,
+        target_units=target,
+    )
+
+
+def _spread_of(candles: pd.DataFrame, symbol: str) -> tuple[float | None, bool]:
+    """The spread of the last bar in pips, and whether it was assumed rather than quoted.
+
+    Frames from a mid-price source carry an assumed spread (`synthetic_spread` marks them);
+    only a real bid/ask feed gives a spread that was actually quoted.
+    """
+    if candles.empty or "bid_close" not in candles.columns or "ask_close" not in candles.columns:
+        return None, False
+    last = candles.iloc[-1]
+    spread = price_to_pips(
+        default_spec(symbol), float(last["ask_close"]) - float(last["bid_close"])
+    )
+    return spread, "synthetic_spread" in candles.columns
 
 
 def _fetch_closed(
@@ -298,6 +326,7 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
         return approved
 
     sessions = d.calendar.active_sessions(event.at) if d.calendar is not None else None
+    spread_pips, spread_is_assumed = _spread_of(candles, event.symbol)
     htf_cache: dict[str, pd.DataFrame | None] = {}
     for active in d.strategies:
         strategy = active.strategy
@@ -379,7 +408,7 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
                     )
                 )
                 continue
-            units, computed_risk_pct = sizing_result
+            units, computed_risk_pct = sizing_result.units, sizing_result.risk_pct
 
             # Create a new signal with units and risk_pct (Signal is frozen, so recreate)
             signal = Signal(
@@ -416,7 +445,20 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
             delivered = False
             if mode == "live":
                 try:
-                    d.notify.send(format_signal(signal))
+                    d.notify.send(
+                        format_signal(
+                            signal,
+                            SignalContext(
+                                equity=d.account_equity,
+                                currency=d.account_currency,
+                                now=d.clock.now(),
+                                spread_pips=spread_pips,
+                                spread_is_assumed=spread_is_assumed,
+                                target_units=sizing_result.target_units,
+                                lot_step_units=d.lot_step_units,
+                            ),
+                        )
+                    )
                     delivered = True
                 except Exception as exc:  # the signal is stored even if Telegram is down
                     detail = f"{type(exc).__name__}: {exc}"
