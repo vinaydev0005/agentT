@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 
 from tradingagent.domain.events import CandleClosed
 from tradingagent.domain.models import Signal
+from tradingagent.engine.digest import check_daily_digest
 from tradingagent.pipeline.orchestrator import Deps, on_candle_closed
 from tradingagent.ports import Clock
 from tradingagent.utils.timeutils import ensure_utc, timeframe_to_timedelta
@@ -67,6 +68,7 @@ def run_once(deps: Deps, scheduler: CandleScheduler, now: datetime | None = None
     for event in scheduler.due(now or deps.clock.now()):
         signals.extend(on_candle_closed(event, deps))
         scheduler.mark_done(event)
+    check_daily_digest(deps)
     return signals
 
 

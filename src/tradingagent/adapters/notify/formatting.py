@@ -16,10 +16,11 @@ the bar are not part of the signal itself, so the caller passes them in `SignalC
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
-from tradingagent.domain.models import Signal
+from tradingagent.domain.models import Outcome, Signal
 from tradingagent.fx.pips import default_spec, price_to_pips
 from tradingagent.utils.timeutils import ensure_utc
 
@@ -134,4 +135,55 @@ def format_signal(signal: Signal, ctx: SignalContext | None = None) -> str:
         lines.append(f"Confidence: {signal.confidence:.0%}")
     lines.append(f"Reason: {signal.reason}")
     lines.append(f"{WARNING} Signal only {DASH} no auto-trade. You decide.")
+    return "\n".join(lines)
+
+
+def _day_label(day: date) -> str:
+    return f"{day.day} {day.strftime('%b')}"
+
+
+def _r(value: float, decimals: int) -> str:
+    return f"{value:+.{decimals}f}R"
+
+
+def format_shadow_digest(
+    signals: Sequence[Signal], outcomes: Mapping[str, Outcome], day: date
+) -> str:
+    """The daily summary of what the shadow strategies found (spec §6.6).
+
+    Shadow summary (18 Nov) — 6 signals, win 58%, avg +0.24R, total +1.4R
+    trend_pullback 4 signals +0.9R   ema_adx 2 signals +0.5R
+    /live on trend_pullback   to start receiving actionable alerts.
+    """
+    if not signals:
+        return f"Shadow summary ({_day_label(day)}) — no signals."
+
+    resolved = [outcomes[s.id] for s in signals if s.id in outcomes]
+    wins = sum(1 for outcome in resolved if outcome.r_multiple > 0)
+    total_r = sum(outcome.r_multiple for outcome in resolved)
+    parts = [f"{len(signals)} signals"]
+    if resolved:
+        parts.append(f"win {wins / len(resolved) * 100:.0f}%")
+        parts.append(f"avg {_r(total_r / len(resolved), 2)}")
+    parts.append(f"total {_r(total_r, 1)}")
+    lines = [f"Shadow summary ({_day_label(day)}) — " + ", ".join(parts)]
+
+    by_strategy: dict[str, list[Signal]] = {}
+    for signal in signals:
+        by_strategy.setdefault(signal.strategy, []).append(signal)
+    rows = [
+        (
+            strategy,
+            len(group),
+            sum(outcomes[s.id].r_multiple for s in group if s.id in outcomes),
+        )
+        for strategy, group in by_strategy.items()
+    ]
+    rows.sort(key=lambda row: (-row[2], -row[1], row[0]))
+    lines.append(
+        "   ".join(f"{name} {count} signals {_r(total, 1)}" for name, count, total in rows)
+    )
+
+    if rows and rows[0][2] > 0:
+        lines.append(f"/live on {rows[0][0]}   to start receiving actionable alerts.")
     return "\n".join(lines)

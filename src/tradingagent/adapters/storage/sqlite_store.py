@@ -14,7 +14,7 @@ from typing import Any
 from tradingagent.domain.events import Event
 from tradingagent.domain.models import Outcome, Side, Signal, SignalStatus
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _MIGRATIONS = {
     1: """
@@ -38,6 +38,9 @@ _MIGRATIONS = {
     2: """
     ALTER TABLE signals ADD COLUMN units INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE signals ADD COLUMN risk_pct REAL NOT NULL DEFAULT 0;
+    """,
+    3: """
+    ALTER TABLE signals ADD COLUMN mode TEXT NOT NULL DEFAULT 'live';
     """,
 }
 
@@ -84,8 +87,8 @@ class SQLiteStore:
             self._db.execute(
                 "INSERT INTO signals (id, timestamp, symbol, market, timeframe, strategy, "
                 "strategy_version, side, entry, stop_loss, take_profit, reason, confidence, "
-                "model_version, status, units, risk_pct) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "model_version, status, units, risk_pct, mode) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     signal.id,
                     signal.timestamp.isoformat(),
@@ -104,6 +107,7 @@ class SQLiteStore:
                     signal.status.value,
                     signal.units,
                     signal.risk_pct,
+                    signal.mode,
                 ),
             )
             self._db.commit()
@@ -133,6 +137,7 @@ class SQLiteStore:
             status=SignalStatus(row["status"]),
             units=row["units"],
             risk_pct=row["risk_pct"],
+            mode=row["mode"],
         )
 
     def get_open_signals(self) -> Sequence[Signal]:

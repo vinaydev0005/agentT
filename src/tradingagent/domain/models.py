@@ -53,6 +53,7 @@ class Signal:
     model_version: str | None = None
     units: int = 0  # position size in units (e.g., 1000 = 0.01 lot for EURUSD)
     risk_pct: float = 0.0  # risk this signal carries, in percent of equity
+    mode: str = "live"  # "live" (alerted to the trader) or "shadow" (kept for the digest)
     status: SignalStatus = SignalStatus.OPEN
     id: str = field(init=False)
 
@@ -75,6 +76,8 @@ class Signal:
             raise InvalidSignalError("units must be non-negative")
         if not (0.0 <= self.risk_pct <= 100.0):
             raise InvalidSignalError("risk_pct must be within [0, 100]")
+        if self.mode not in ("live", "shadow"):
+            raise InvalidSignalError("mode must be 'live' or 'shadow'")
         object.__setattr__(
             self,
             "id",

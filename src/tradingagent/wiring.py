@@ -25,6 +25,7 @@ from tradingagent.adapters.notify.console import ConsoleNotifier
 from tradingagent.adapters.notify.telegram import TelegramNotifier
 from tradingagent.adapters.notify.telegram_commands import TelegramCommands
 from tradingagent.adapters.storage.candle_archive import CandleArchive
+from tradingagent.adapters.storage.digest_state import DigestState
 from tradingagent.adapters.storage.sqlite_store import SQLiteStore
 from tradingagent.config.schemas import AppConfig, MarketConfig, Mode, RiskConfig
 from tradingagent.domain.errors import ConfigError
@@ -307,6 +308,7 @@ def build_live(
         max_gap_bars=market.max_bar_lag_bars,
         overrides=overrides,
         archive=archive,
+        digest_state=DigestState(data_dir / "digest_state.json"),
         predictors=PredictorChain(models.predictors),
         account_equity=account_equity,
         account_currency=account_currency,

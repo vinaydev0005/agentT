@@ -7,7 +7,7 @@ CandleClosed -> kill switch -> data gate -> market filters -> strategies -> pred
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Literal
 
@@ -15,6 +15,7 @@ import pandas as pd
 
 from tradingagent.adapters.notify.formatting import SignalContext, format_signal
 from tradingagent.adapters.storage.candle_archive import CandleArchive
+from tradingagent.adapters.storage.digest_state import DigestState
 from tradingagent.domain.events import (
     CandleClosed,
     ComponentError,
@@ -78,6 +79,7 @@ class Deps:
     slippage: float = 0.0
     overrides: OverrideStore | None = None
     archive: CandleArchive | None = None
+    digest_state: DigestState | None = None
     account_equity: float = 100.0  # from GitHub Secret, default for tests
     account_currency: str = "USD"  # from config
     risk_per_trade_pct: float = 0.5
@@ -365,7 +367,10 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
             _admin(d, f"Strategy {strategy.name} failed on {event.symbol}: {detail}")
             continue
 
-        for signal in proposed:
+        for proposed_signal in proposed:
+            # The mode is part of the record: a shadow signal belongs in the daily digest,
+            # a live one was alerted to the trader.
+            signal = replace(proposed_signal, mode=mode)
             if d.store.exists(signal.id):
                 continue  # idempotent: re-processing a candle never duplicates a signal
             d.bus.publish(SignalProposed(at=event.at, signal=signal))
@@ -411,24 +416,7 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
             units, computed_risk_pct = sizing_result.units, sizing_result.risk_pct
 
             # Create a new signal with units and risk_pct (Signal is frozen, so recreate)
-            signal = Signal(
-                timestamp=signal.timestamp,
-                symbol=signal.symbol,
-                market=signal.market,
-                timeframe=signal.timeframe,
-                strategy=signal.strategy,
-                strategy_version=signal.strategy_version,
-                side=signal.side,
-                entry=signal.entry,
-                stop_loss=signal.stop_loss,
-                take_profit=signal.take_profit,
-                reason=signal.reason,
-                confidence=signal.confidence,
-                model_version=signal.model_version,
-                units=units,
-                risk_pct=computed_risk_pct,
-                status=signal.status,
-            )
+            signal = replace(signal, units=units, risk_pct=computed_risk_pct)
 
             decision = d.risk.check(signal, d.state())
             if not decision.approved:
