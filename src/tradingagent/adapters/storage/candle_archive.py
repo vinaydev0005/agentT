@@ -92,10 +92,18 @@ class CandleArchive:
         if m1_new.empty:
             return 0
 
-        # Resample to 15m and 1h with synthetic spread
+        # Resample to 15m and 1h with synthetic spread. Tag invented quotes with the
+        # synthetic_spread marker so CandleArchive.add drops them: seeded history stays
+        # mid-only OHLC in the archive, and the learning layer applies the modelled spread
+        # itself. Real bid/ask (when the source supplied them) are preserved unchanged.
         for tf in ("15m", "1h"):
             resampled = resample_ohlc(m1_new, tf)
+            has_real_quotes = any(
+                c.startswith("bid_") for c in resampled.columns
+            ) or any(c.startswith("ask_") for c in resampled.columns)
             with_spread = add_synthetic_spread(resampled, spec, spread_pips)
+            if not has_real_quotes:
+                with_spread["synthetic_spread"] = True
             self.add(symbol, tf, with_spread)
 
         # Update frozen basis

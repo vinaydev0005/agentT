@@ -53,7 +53,7 @@ class LearningConfig(_Strict):
     min_trades_per_segment: int = Field(default=100, ge=30)
     alpha: float = Field(default=0.05, gt=0, lt=1)
     proposal_expiry_days: int = Field(default=14, ge=1)
-    min_archive_days: int = Field(default=60, ge=1)
+    min_archive_days: int = Field(default=45, ge=1)
     train_fraction: float = Field(default=0.7, gt=0.3, lt=0.95)
     spread_pips: float = Field(default=1.0, ge=0)
     slippage_pips: float = Field(default=0.0, ge=0)

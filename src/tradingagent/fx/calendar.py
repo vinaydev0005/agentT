@@ -108,3 +108,12 @@ class FxCalendar:
 def fx_trading_day(at: datetime) -> date:
     """FX trading day: it rolls over at 17:00 New York (so 17:00 belongs to the NEXT day)."""
     return (ensure_utc(at).astimezone(NEW_YORK) + timedelta(hours=7)).date()
+
+
+def iso_week(at: datetime) -> tuple[int, int]:
+    """ISO (year, week) of `at` in UTC.
+
+    Used for the weekly learning marker L2-<ISO year>-W<week>.
+    """
+    iso = ensure_utc(at).isocalendar()
+    return iso.year, iso.week

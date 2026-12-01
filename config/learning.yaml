@@ -5,7 +5,7 @@ auto_apply_restrictions: true       # automatically move significantly losing st
 min_trades_per_segment: 100         # never act on fewer resolved signals than this
 alpha: 0.05                         # significance level (Bonferroni-corrected across segments)
 proposal_expiry_days: 14
-min_archive_days: 60                # use the agent's own candle archive once it spans this many days
+min_archive_days: 45                # use the agent's own candle archive once it spans this many days
 train_fraction: 0.7                 # tuning: first 70% of history trains, last 30% tests
 spread_pips: 1.0                    # assumed spread when only mid-price history files are available
 slippage_pips: 0.0

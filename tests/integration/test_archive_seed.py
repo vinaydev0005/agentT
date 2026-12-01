@@ -43,14 +43,12 @@ def test_archive_seed_creates_15m_and_1h(tmp_path: Path) -> None:
     assert (tmp_path / "candles" / "EUR_USD_15m.csv").is_file()
     assert (tmp_path / "candles" / "EUR_USD_1h.csv").is_file()
 
-    # Load and verify structure
+    # Load and verify structure: real bid/ask preserved
     loaded_15m = archive.load("EUR_USD", "15m")
     loaded_1h = archive.load("EUR_USD", "1h")
 
     assert len(loaded_15m) > 0
     assert len(loaded_1h) > 0
-
-    # Should have bid/ask columns
     for col in ["bid_open", "bid_high", "bid_low", "bid_close"]:
         assert col in loaded_15m.columns
         assert col in loaded_1h.columns
@@ -174,7 +172,11 @@ def test_archive_seed_empty_m1_returns_zero(tmp_path: Path) -> None:
 
 
 def test_archive_seed_converts_mid_only_to_bid_ask(tmp_path: Path) -> None:
-    """Seed accepts mid-only M1 (from synthetic) and creates bid/ask via spread."""
+    """Seed accepts mid-only M1 (from synthetic) but keeps the archive mid-only OHLC.
+
+    The synthetic bid/ask are only for cost modelling downstream; invented quotes are never
+    stored in the archive (the synthetic_spread marker makes add() drop them).
+    """
     archive = CandleArchive(tmp_path / "candles")
     spec = InstrumentSpec("EUR_USD", -4)
 
@@ -191,6 +193,7 @@ def test_archive_seed_converts_mid_only_to_bid_ask(tmp_path: Path) -> None:
 
     assert count == 1000
     loaded_15m = archive.load("EUR_USD", "15m")
-    # Should have bid/ask columns added by add_synthetic_spread
-    assert "bid_open" in loaded_15m.columns
-    assert "ask_open" in loaded_15m.columns
+    assert len(loaded_15m) > 0
+    # Archive stays mid-only OHLC: no invented bid/ask columns stored.
+    assert not any(c.startswith(("bid_", "ask_")) for c in loaded_15m.columns)
+    assert "synthetic_spread" not in loaded_15m.columns

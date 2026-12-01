@@ -315,6 +315,11 @@ def build_live(
         risk_per_trade_pct=config.risk.risk_per_trade_pct,
         max_stop_distance_atr=config.risk.max_stop_distance_atr,
         lot_step_units=config.risk.lot_step_units,
+        config=config,
+        config_dir=config_dir,
+        data_dir=data_dir,
+        proposals=proposals,
+        registry=registry,
     )
 
     # Seed archive with deep history on first run (no 15m files yet)

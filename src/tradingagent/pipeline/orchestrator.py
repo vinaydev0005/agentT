@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Literal
 
 import pandas as pd
@@ -16,6 +17,7 @@ import pandas as pd
 from tradingagent.adapters.notify.formatting import SignalContext, format_signal
 from tradingagent.adapters.storage.candle_archive import CandleArchive
 from tradingagent.adapters.storage.digest_state import DigestState
+from tradingagent.config.schemas import AppConfig
 from tradingagent.domain.events import (
     CandleClosed,
     ComponentError,
@@ -40,6 +42,8 @@ from tradingagent.fx.sizing import (
 from tradingagent.guards.data_validator import validate_candles
 from tradingagent.guards.kill_switch import KillSwitch
 from tradingagent.learning.overrides import OverrideStore
+from tradingagent.learning.proposals import ProposalStore
+from tradingagent.learning.registry import ModelRegistry
 from tradingagent.pipeline.event_bus import EventBus
 from tradingagent.pipeline.execution import NoOpExecutionRouter
 from tradingagent.pipeline.predictors import PredictionContext, PredictorChain
@@ -80,6 +84,11 @@ class Deps:
     overrides: OverrideStore | None = None
     archive: CandleArchive | None = None
     digest_state: DigestState | None = None
+    config: AppConfig | None = None
+    config_dir: Path | None = None
+    data_dir: Path | None = None
+    proposals: ProposalStore | None = None
+    registry: ModelRegistry | None = None
     account_equity: float = 100.0  # from GitHub Secret, default for tests
     account_currency: str = "USD"  # from config
     risk_per_trade_pct: float = 0.5

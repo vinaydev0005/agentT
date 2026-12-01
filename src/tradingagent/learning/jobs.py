@@ -15,7 +15,7 @@ import contextlib
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +57,7 @@ class LearningContext:
     config_dir: Path
     archive: CandleArchive | None = None
     log_path: Path | None = None
+    run_id: str = field(default_factory=lambda: datetime.now(UTC).strftime("%Y%m%d-%H%M%S"))
     # test hooks: replace the heavy parts (data loading, backtests, dataset building)
     frames_loader: Callable[[str, str, str | None], Frames | None] | None = None
     evaluator_factory: Callable[[Frames, str, dict[str, Any], datetime], Evaluator] | None = None
@@ -406,4 +407,7 @@ def _log(ctx: LearningContext, report: LearningReport) -> None:
         return
     ctx.log_path.parent.mkdir(parents=True, exist_ok=True)
     with ctx.log_path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps({"at": ctx.now.isoformat(), "lines": report.lines}) + "\n")
+        handle.write(
+            json.dumps({"at": ctx.now.isoformat(), "run_id": ctx.run_id, "lines": report.lines})
+            + "\n"
+        )
