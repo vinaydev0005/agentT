@@ -65,13 +65,26 @@ class CandleScheduler:
 
 
 def run_once(deps: Deps, scheduler: CandleScheduler, now: datetime | None = None) -> list[Signal]:
+    """Process the candles that are due. (Learning and the digest belong to the shutdown.)"""
     signals: list[Signal] = []
     for event in scheduler.due(now or deps.clock.now()):
         signals.extend(on_candle_closed(event, deps))
         scheduler.mark_done(event)
-    check_daily_digest(deps)
-    run_due_learning_cycles(deps, now)
     return signals
+
+
+def run_shutdown(deps: Deps, now: datetime | None = None) -> None:
+    """The worker's shutdown phase: the daily digest, then the learning cycles.
+
+    Spec §8.2: both learning phases run after the trading loop exits, so there is never a
+    second writer and no learning run collides with a trading run. Never raises: a failure is
+    logged so it cannot hide an earlier error or block exit.
+    """
+    try:
+        check_daily_digest(deps)
+        run_due_learning_cycles(deps, now)
+    except Exception:  # a failing shutdown must never raise
+        logger.exception("shutdown phase failed")
 
 
 def run_loop(
@@ -83,32 +96,44 @@ def run_loop(
     heartbeat: Callable[[], object] | None = None,
     refresh: Callable[[], object] | None = None,
     max_iterations: int | None = None,
+    max_minutes: float | None = None,
     poll_seconds: float = 10.0,
     heartbeat_interval: float = 300.0,
 ) -> None:
-    """Run forever (or `max_iterations` times).
+    """Run forever (or `max_iterations` times) until `max_minutes` elapses.
 
     Each pass: process due candles, run `refresh` (reload learning overrides, handle Telegram
     commands), ping the heartbeat at most every `heartbeat_interval` seconds, then sleep at most
     `poll_seconds` so commands are answered within seconds while candles stay on schedule.
+    When the deadline passes the loop exits and the shutdown phase runs.
     """
+    started = clock.now()
     iteration = 0
     last_beat: datetime | None = None
-    while max_iterations is None or iteration < max_iterations:
-        iteration += 1
-        try:
-            run_once(deps, scheduler, clock.now())
-        except Exception:  # the pipeline contains its own errors; this is the last line of defence
-            logger.exception("unexpected error in run loop")
-        if refresh is not None:
+    try:
+        while max_iterations is None or iteration < max_iterations:
+            if (
+                max_minutes is not None
+                and (clock.now() - started) >= timedelta(minutes=max_minutes)
+            ):
+                logger.info("run deadline reached (%s minutes); shutting down", max_minutes)
+                break
+            iteration += 1
             try:
-                refresh()
-            except Exception:
-                logger.exception("refresh failed")
-        now = clock.now()
-        if heartbeat is not None and (
-            last_beat is None or (now - last_beat).total_seconds() >= heartbeat_interval
-        ):
-            heartbeat()
-            last_beat = now
-        sleep(min(scheduler.seconds_until_next(clock.now()), poll_seconds))
+                run_once(deps, scheduler, clock.now())
+            except Exception:  # pipeline errors are the last line of defence
+                logger.exception("unexpected error in run loop")
+            if refresh is not None:
+                try:
+                    refresh()
+                except Exception:
+                    logger.exception("refresh failed")
+            now = clock.now()
+            if heartbeat is not None and (
+                last_beat is None or (now - last_beat).total_seconds() >= heartbeat_interval
+            ):
+                heartbeat()
+                last_beat = now
+            sleep(min(scheduler.seconds_until_next(clock.now()), poll_seconds))
+    finally:
+        run_shutdown(deps, clock.now())

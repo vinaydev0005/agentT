@@ -9,7 +9,7 @@ never tuning and never ML. A failing cycle never aborts the worker.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from tradingagent.adapters.clock import FakeClock
@@ -21,7 +21,7 @@ from tradingagent.engine.learning_schedule import (
     LearningSchedule,
     run_due_learning_cycle,
 )
-from tradingagent.engine.scheduler import CandleScheduler, run_once
+from tradingagent.engine.scheduler import CandleScheduler, run_loop, run_once, run_shutdown
 from tradingagent.guards.kill_switch import KillSwitch
 from tradingagent.learning.config import LearningConfig
 from tradingagent.learning.jobs import LearningContext, load_frames, run_learning_cycle
@@ -100,7 +100,13 @@ def scheduler() -> CandleScheduler:
     return CandleScheduler(["EUR_USD"], ["15m"])
 
 
-# ---------------------------------------------------------------- full trigger via run_once
+def run_pass(deps: Deps, scheduler: CandleScheduler) -> None:
+    """One worker pass: trade (run_once), then run the shutdown phase."""
+    run_once(deps, scheduler, deps.clock.now())
+    run_shutdown(deps, deps.clock.now())
+
+
+# ---------------------------------------------------------------- full trigger via run_pass
 
 
 def test_daily_trigger_runs_once_per_day(tmp_path: Path) -> None:
@@ -112,23 +118,23 @@ def test_daily_trigger_runs_once_per_day(tmp_path: Path) -> None:
     clock = FakeClock(BAR)
     deps = build_deps(tmp_path, clock)
     marker_id = marker_for(clock.now())
-    run_once(deps, scheduler(), clock.now())
+    run_pass(deps, scheduler())
     assert len(entries_for(tmp_path, marker_id)) == 2  # claim + completion
 
     # Same trading day, second pass: marker already claimed -> skip, no new daily lines.
-    run_once(deps, scheduler(), clock.now())
+    run_pass(deps, scheduler())
     assert len(entries_for(tmp_path, marker_id)) == 2
 
 
 def test_daily_trigger_runs_on_next_trading_day(tmp_path: Path) -> None:
     clock = FakeClock(BAR)
     deps = build_deps(tmp_path, clock)
-    run_once(deps, scheduler(), clock.now())
+    run_pass(deps, scheduler())
     assert len(entries_for(tmp_path, marker_for(clock.now()))) == 2  # claim + completion
 
     clock.set(NEXT_DAY)
     deps2 = build_deps(tmp_path, clock)
-    run_once(deps2, scheduler(), clock.now())
+    run_pass(deps2, scheduler())
     assert len(entries_for(tmp_path, marker_for(clock.now()))) == 2  # new day's claim + completion
 
 
@@ -150,7 +156,7 @@ def test_mid_cycle_handover_skips_the_day(tmp_path: Path) -> None:
     assert len(entries_for(tmp_path, marker_id)) == 1
 
     # New process sees the marker and skips (the weekly phase writes to a different marker).
-    run_once(deps, scheduler(), clock.now())
+    run_pass(deps, scheduler())
     assert len(entries_for(tmp_path, marker_id)) == 1  # no daily completion entry added
 
 
@@ -182,8 +188,8 @@ def test_failed_cycle_releases_claim_and_retries_next_pass(tmp_path: Path, monke
         raising=True,
     )
 
-    run_once(deps, scheduler(), clock.now())  # fails → claim released with phase: failed
-    run_once(deps, scheduler(), clock.now())  # retries → cycle completes
+    run_pass(deps, scheduler())  # fails → claim released with phase: failed
+    run_pass(deps, scheduler())  # retries → cycle completes
 
     entries = [json.loads(line) for line in log_entries(tmp_path)]
     mine = [e for e in entries if e.get("run_id") == marker_id]
@@ -195,18 +201,22 @@ def test_failed_cycle_releases_claim_and_retries_next_pass(tmp_path: Path, monke
 
 
 def test_completed_day_stays_claimed(tmp_path: Path, monkeypatch) -> None:
-    """A day that already completed stays claimed even if a later pass raises before claiming.
+    """A completed day stays claimed even if a later pass raises before re-running.
 
     Run once to completion (claim + done). Then make run_learning_cycle raise and run again:
-    since `claimed()` decides from the last entry (a completion, no phase -> done), the pass
-    never writes `started`, never releases, and does not flip the completed day back to open.
+    since `claimed()` decides from the last entry (a completion, no phase -> done), neither the
+    daily nor the weekly phase is re-entered, the claim is not released, and nothing new is
+    added. Since Task 4.2 the weekly phase runs in the same pass, so run_learning_cycle *is*
+    reached each pass in general — calls["n"] == 0 here means both markers were already claimed
+    (the daily by the completed day, the weekly by the first pass), not that the cycle body is
+    unreachable.
     """
     clock = FakeClock(BAR)
     deps = build_deps(tmp_path, clock)
     schedule = LearningSchedule(deps.data_dir / "learning_log.jsonl")
     marker_id = schedule.daily_marker_id(clock.now())
 
-    run_once(deps, scheduler(), clock.now())
+    run_pass(deps, scheduler())
     assert len(entries_for(tmp_path, marker_id)) == 2  # started + done
 
     calls = {"n": 0}
@@ -221,8 +231,8 @@ def test_completed_day_stays_claimed(tmp_path: Path, monkeypatch) -> None:
         raising=True,
     )
 
-    run_once(deps, scheduler(), clock.now())  # skipped (day already claimed): does not release
-    assert calls["n"] == 0  # run_learning_cycle never reached
+    run_pass(deps, scheduler())  # both phases already claimed: no re-run, no release
+    assert calls["n"] == 0  # run_learning_cycle body not invoked: daily and weekly already claimed
 
     entries = [json.loads(line) for line in log_entries(tmp_path)]
     mine = [e for e in entries if e.get("run_id") == marker_id]
@@ -238,12 +248,12 @@ def test_restarted_process_does_not_repeat_the_day(tmp_path: Path) -> None:
     clock = FakeClock(BAR)
     deps = build_deps(tmp_path, clock)
     marker_id = marker_for(clock.now())
-    run_once(deps, scheduler(), clock.now())
+    run_pass(deps, scheduler())
     assert len(entries_for(tmp_path, marker_id)) == 2  # claim + completion
 
     # Same trading day, brand-new Deps ("restarted process") on the same data dir.
     restarted = build_deps(tmp_path, clock)
-    run_once(restarted, scheduler(), clock.now())
+    run_pass(restarted, scheduler())
     assert len(entries_for(tmp_path, marker_id)) == 2
 
 
@@ -292,18 +302,18 @@ def test_weekly_cycle_runs_once_per_iso_week(tmp_path: Path) -> None:
 
     clock = FakeClock(W48_SAT)
     deps = build_deps(tmp_path, clock)
-    run_once(deps, scheduler(), clock.now())
+    run_pass(deps, scheduler())
     weekly = weekly_lines(tmp_path, W48)
     assert any("phase" not in e for e in weekly)  # a completion line exists for W48
 
     # Same ISO week, second pass: already claimed -> no new weekly line.
-    run_once(deps, scheduler(), clock.now())
+    run_pass(deps, scheduler())
     assert len(weekly_lines(tmp_path, W48)) == len(weekly)
 
     # New ISO week: a fresh weekly cycle runs for W49.
     clock.set(W49_SAT)
     deps2 = build_deps(tmp_path, clock)
-    run_once(deps2, scheduler(), clock.now())
+    run_pass(deps2, scheduler())
     assert any("phase" not in e for e in weekly_lines(tmp_path, W49))
 
 
@@ -316,16 +326,16 @@ def test_weekly_cycle_catches_up_a_missed_saturday(tmp_path: Path) -> None:
 
     clock = FakeClock(MON48)
     deps = build_deps(tmp_path, clock)
-    run_once(deps, scheduler(), clock.now())
+    run_pass(deps, scheduler())
     assert any("phase" not in e for e in weekly_lines(tmp_path, W48))
 
     # Same Monday again: claimed -> no second weekly cycle for the same week.
-    run_once(deps, scheduler(), clock.now())
+    run_pass(deps, scheduler())
     assert len(weekly_lines(tmp_path, W48)) == 2  # claim + completion only
 
     clock.set(MON49)
     deps2 = build_deps(tmp_path, clock)
-    run_once(deps2, scheduler(), clock.now())
+    run_pass(deps2, scheduler())
     assert any("phase" not in e for e in weekly_lines(tmp_path, W49))
 
 
@@ -333,7 +343,7 @@ def test_weekly_phase_skips_the_daily_steps(tmp_path: Path) -> None:
     """The weekly completion line has no L1 (Analytics:) entry; the daily one does."""
     clock = FakeClock(datetime(2026, 11, 28, 5, 0, tzinfo=UTC))
     deps = build_deps(tmp_path, clock)
-    run_once(deps, scheduler(), clock.now())
+    run_pass(deps, scheduler())
 
     entries = weekly_entries(tmp_path)
     weekly_done = [e for e in entries if e.get("run_id") == "L2-2026-W48" and "phase" not in e]
@@ -354,11 +364,11 @@ def test_weekly_cycle_does_not_disturb_the_daily_marker(tmp_path: Path) -> None:
     schedule = LearningSchedule(deps.data_dir / "learning_log.jsonl")
     daily_marker = schedule.daily_marker_id(now)
 
-    run_once(deps, scheduler(), clock.now())
+    run_pass(deps, scheduler())
     before = len(log_entries(tmp_path))
     daily_before = entries_for(tmp_path, daily_marker)
 
-    run_once(deps, scheduler(), clock.now())
+    run_pass(deps, scheduler())
     daily_after = entries_for(tmp_path, daily_marker)
     assert daily_before == daily_after  # daily marker untouched by the weekly phase
     assert len(log_entries(tmp_path)) == before  # second pass adds nothing
@@ -389,8 +399,8 @@ def test_failed_weekly_cycle_releases_claim_and_retries(tmp_path: Path, monkeypa
         raising=True,
     )
 
-    run_once(deps, scheduler(), clock.now())  # fails -> claim released with phase: failed
-    run_once(deps, scheduler(), clock.now())  # retries -> cycle completes
+    run_pass(deps, scheduler())  # fails -> claim released with phase: failed
+    run_pass(deps, scheduler())  # retries -> cycle completes
 
     entries = [json.loads(line) for line in log_entries(tmp_path)]
     mine = [e for e in entries if e.get("run_id") == marker_id]
@@ -407,9 +417,107 @@ def test_weekly_cycle_not_due_before_the_slot_hour(tmp_path: Path) -> None:
     schedule = LearningSchedule(deps.data_dir / "learning_log.jsonl")
     assert schedule.weekly_marker_id(clock.now()) == "L2-2026-W47"
 
-    run_once(deps, scheduler(), clock.now())
+    run_pass(deps, scheduler())
     entries = [json.loads(line) for line in log_entries(tmp_path)]
     assert not any(e.get("run_id") == "L2-2026-W48" for e in entries)
+
+
+# ---------------------------------------------------------------- shutdown phase (spec §8.2 / §4.2)
+
+
+def test_run_once_does_not_run_learning(tmp_path: Path) -> None:
+    """Spec §8.2 regression guard: run_once trades only — no learning log, no digest."""
+    clock = FakeClock(BAR)
+    deps = build_deps(tmp_path, clock)
+    run_once(deps, scheduler(), clock.now())
+    assert log_entries(tmp_path) == []  # no learning log lines
+    assert not any(m.startswith("Shadow summary") for m in deps.notify.admin_messages)  # no digest
+
+
+def test_shutdown_runs_the_learning_cycle(tmp_path: Path) -> None:
+    """run_shutdown alone runs the daily cycle: the log gets the claim + completion lines."""
+    clock = FakeClock(BAR)
+    deps = build_deps(tmp_path, clock)
+    marker_id = marker_for(clock.now())
+    run_shutdown(deps, clock.now())
+    assert len(entries_for(tmp_path, marker_id)) == 2  # claim + completion
+
+
+def test_run_loop_stops_at_the_deadline(tmp_path: Path, monkeypatch) -> None:
+    """run_loop stops when max_minutes passes and still runs the shutdown phase."""
+    clock = FakeClock(BAR)
+    deps = build_deps(tmp_path, clock)
+    sched = scheduler()
+    passes = {"n": 0}
+
+    def counting_run_once(deps_, sched_, now: datetime) -> list:
+        passes["n"] += 1
+        return run_once(deps_, sched_, now)
+
+    monkeypatch.setattr("tradingagent.engine.scheduler.run_once", counting_run_once, raising=True)
+
+    # max_minutes=0: the deadline has already passed, so no trading pass runs.
+    run_loop(deps, sched, clock=clock, sleep=lambda s: None, max_minutes=0, poll_seconds=1e9)
+    assert passes["n"] == 0
+    marker_id = marker_for(clock.now())
+    assert len(entries_for(tmp_path, marker_id)) == 2  # shutdown ran: daily claim + completion
+
+    # A small deadline with a clock that jumps past it: the loop stops and the shutdown ran.
+    clock.set(NEXT_DAY)  # a fresh daily marker
+    deps2 = build_deps(tmp_path, clock)
+    runs = {"n": 0}
+
+    def counting_run_once_2(deps_, sched_, now: datetime) -> list:
+        runs["n"] += 1
+        return run_once(deps_, sched_, now)
+
+    monkeypatch.setattr("tradingagent.engine.scheduler.run_once", counting_run_once_2, raising=True)
+    run_loop(
+        deps2,
+        scheduler(),
+        clock=clock,
+        sleep=lambda s: clock.advance(timedelta(minutes=5)),
+        max_minutes=1,
+        poll_seconds=1e9,
+    )
+    assert runs["n"] == 1  # one pass before the deadline passes
+    assert len(entries_for(tmp_path, marker_for(clock.now()))) == 2  # shutdown claimed this day
+
+
+def test_run_loop_runs_the_shutdown_when_the_loop_ends(tmp_path: Path) -> None:
+    """run_loop with max_iterations=1 ends with the shutdown phase executed."""
+    clock = FakeClock(BAR)
+    deps = build_deps(tmp_path, clock)
+    marker_id = marker_for(clock.now())
+    run_loop(
+        deps,
+        scheduler(),
+        clock=clock,
+        sleep=lambda s: None,
+        max_iterations=1,
+        poll_seconds=1e9,
+    )
+    assert len(entries_for(tmp_path, marker_id)) == 2  # shutdown ran: claim + completion
+
+
+def test_run_loop_shutdown_does_not_hide_a_pipeline_error(tmp_path: Path, monkeypatch) -> None:
+    """A run_once that raises is caught by the guard; shutdown still runs."""
+    clock = FakeClock(BAR)
+    deps = build_deps(tmp_path, clock)
+    sched = scheduler()
+    calls = {"n": 0}
+
+    def flaky_run_once(deps_, sched_, now: datetime) -> list:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("pipeline boom")
+        return run_once(deps_, sched_, now)
+
+    monkeypatch.setattr("tradingagent.engine.scheduler.run_once", flaky_run_once, raising=True)
+    run_loop(deps, sched, clock=clock, sleep=lambda s: None, max_iterations=3, poll_seconds=1e9)
+    assert calls["n"] == 3  # the guard swallowed the error; the loop kept running
+    marker_id = marker_for(clock.now())
+    assert len(entries_for(tmp_path, marker_id)) == 2  # shutdown still ran: claim + completion
 
 
 # ---------------------------------------------------------------- helpers

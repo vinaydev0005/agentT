@@ -101,7 +101,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     from tradingagent.adapters.heartbeat import Heartbeat
     from tradingagent.adapters.logging.setup import setup_logging
     from tradingagent.config.loader import load_config
-    from tradingagent.engine.scheduler import run_loop, run_once
+    from tradingagent.engine.scheduler import run_loop, run_once, run_shutdown
     from tradingagent.wiring import build_live
 
     config_dir = Path(args.config_dir)
@@ -122,6 +122,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     if args.once:
         setup.refresh()  # answer pending Telegram commands (e.g. /approve) first
         signals = run_once(setup.deps, setup.scheduler)
+        run_shutdown(setup.deps, setup.deps.clock.now())
         print(f"Processed due candles; {len(signals)} new signal(s).")
         return 0
     print("Running. Press Ctrl+C to stop.")
@@ -133,6 +134,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             sleep=time.sleep,
             heartbeat=Heartbeat(setup.heartbeat_url),
             refresh=setup.refresh,
+            max_minutes=args.max_minutes,
         )
     except KeyboardInterrupt:
         print("Stopped.")
@@ -331,6 +333,12 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--config-dir", default="config")
     run.add_argument("--db", default="data/agent.db")
     run.add_argument("--once", action="store_true", help="process due candles once and exit")
+    run.add_argument(
+        "--max-minutes",
+        type=float,
+        default=None,
+        help="stop after this many minutes and run the shutdown phase",
+    )
     run.set_defaults(func=_cmd_run)
 
     def add_common(parser: argparse.ArgumentParser) -> None:
