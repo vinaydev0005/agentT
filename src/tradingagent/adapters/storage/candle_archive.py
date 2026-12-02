@@ -3,13 +3,12 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pandas as pd
 
-from tradingagent.adapters.data.history import add_synthetic_spread, resample_ohlc
-from tradingagent.fx.pips import InstrumentSpec
+from tradingagent.adapters.data.history import resample_ohlc
+from tradingagent.utils.timeutils import timeframe_to_timedelta
 
 
 class CandleArchive:
@@ -37,11 +36,15 @@ class CandleArchive:
         return self._last[key]
 
     def add(self, symbol: str, timeframe: str, candles: pd.DataFrame) -> int:
-        """Append candles newer than the last archived one. Returns how many rows were written."""
+        """Append candles newer than the last archived one. Returns how many rows were written.
+
+        Invented quotes (`bid_*`, `ask_*`, `synthetic_spread`) are dropped only when the frame
+        carries the `synthetic_spread` marker (output of AssumedSpreadProvider). Real broker
+        bid/ask columns (no such marker) are preserved unchanged.
+        """
         if candles.empty:
             return 0
         if "synthetic_spread" in candles.columns:
-            # assumed spreads are not market data: never store invented quotes
             invented = [
                 c
                 for c in candles.columns
@@ -63,52 +66,65 @@ class CandleArchive:
         self._last[(symbol, timeframe)] = fresh.index.max()
         return len(fresh)
 
-    def seed(
+    def seed(self, symbol: str, timeframe: str, frame: pd.DataFrame) -> int:
+        """Merge a frame into the archive: concatenate, de-duplicate by timestamp, sort, rewrite.
+
+        Idempotent: seeding the same frame twice leaves the file unchanged. Returns the number
+        of rows in the merged file.
+
+        The archive never stores invented quotes: `bid_*`, `ask_*` and `synthetic_spread`
+        columns are stripped from the incoming frame before the rewrite.
+        """
+        if frame.empty:
+            return int(len(self.load(symbol, timeframe)))
+        incoming = frame.copy()
+        invented = [
+            c
+            for c in incoming.columns
+            if c.startswith(("bid_", "ask_")) or c == "synthetic_spread"
+        ]
+        if invented:
+            incoming = incoming.drop(columns=invented)
+        existing = self.load(symbol, timeframe)
+        columns = list(existing.columns) if len(existing) else list(incoming.columns)
+        incoming = incoming.reindex(columns=columns)
+        combined = pd.concat([existing, incoming]) if len(existing) else incoming
+        combined = combined[~combined.index.duplicated(keep="last")]
+        combined = combined.sort_index()
+        combined.index.name = "time"
+        path = self.path(symbol, timeframe)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        combined.to_csv(path, index_label="time")
+        self._last[(symbol, timeframe)] = combined.index.max() if len(combined) else None
+        return len(combined)
+
+    def maintain_higher_timeframe(
         self,
         symbol: str,
-        m1_frame: pd.DataFrame,
-        spec: InstrumentSpec,
-        spread_pips: float,
-        basis_path: Path | str,
+        frame: pd.DataFrame,
+        timeframe: str = "1h",
+        from_timeframe: str = "15m",
     ) -> int:
-        """Merge deep M1 history into archive. Writes 15m + 1h. Frozen basis prevents rewrites.
+        """Resample the 15m tail to 1h and append the CLOSED hours to the 1h file.
 
-        Returns number of new M1 bars appended.
+        Only complete hours are written: an hour needs all four of its 15m bars, so the
+        forming hour is never archived and a partially covered hour is never written. Returns
+        the number of hours written.
         """
-        if m1_frame.empty:
+        delta = timeframe_to_timedelta(timeframe)
+        step = timeframe_to_timedelta(from_timeframe)
+        if delta <= step:
             return 0
-
-        basis_path = Path(basis_path)
-        basis = {"m1_last": None}
-        if basis_path.is_file():
-            basis = json.loads(basis_path.read_text())
-
-        # Append only M1 newer than frozen basis
-        if basis["m1_last"] is not None:
-            m1_new = m1_frame[m1_frame.index > pd.Timestamp(basis["m1_last"], tz="UTC")]
-        else:
-            m1_new = m1_frame
-
-        if m1_new.empty:
+        expected = int(delta.total_seconds() // step.total_seconds())
+        counts = frame.resample(delta, label="left", closed="left").size()
+        complete = counts[counts == expected].index if len(counts) else counts.index
+        if len(complete) == 0:
             return 0
-
-        # Resample to 15m and 1h with synthetic spread. Tag invented quotes with the
-        # synthetic_spread marker so CandleArchive.add drops them: seeded history stays
-        # mid-only OHLC in the archive, and the learning layer applies the modelled spread
-        # itself. Real bid/ask (when the source supplied them) are preserved unchanged.
-        for tf in ("15m", "1h"):
-            resampled = resample_ohlc(m1_new, tf)
-            has_real_quotes = any(
-                c.startswith("bid_") for c in resampled.columns
-            ) or any(c.startswith("ask_") for c in resampled.columns)
-            with_spread = add_synthetic_spread(resampled, spec, spread_pips)
-            if not has_real_quotes:
-                with_spread["synthetic_spread"] = True
-            self.add(symbol, tf, with_spread)
-
-        # Update frozen basis
-        basis["m1_last"] = m1_new.index[-1].isoformat()
-        basis_path.parent.mkdir(parents=True, exist_ok=True)
-        basis_path.write_text(json.dumps(basis))
-
-        return len(m1_new)
+        hours = resample_ohlc(frame, timeframe)
+        if hours.empty:
+            return 0
+        hours = hours.loc[hours.index.isin(complete)]
+        if hours.empty:
+            return 0
+        written = self.add(symbol, timeframe, hours)
+        return written

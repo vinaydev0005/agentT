@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import logging
+from datetime import UTC, datetime
 from pathlib import Path
 
 from tradingagent.adapters.clock import FakeClock
@@ -11,6 +13,7 @@ from tradingagent.adapters.http import default_get
 from tradingagent.adapters.notify.console import ConsoleNotifier
 from tradingagent.adapters.storage.memory_store import InMemoryStore
 from tradingagent.backtest.runner import run_replay
+from tradingagent.config.schemas import AppConfig
 from tradingagent.domain.errors import ConfigError, DataUnavailableError
 from tradingagent.guards.kill_switch import KillSwitch
 from tradingagent.pipeline.orchestrator import ActiveStrategy, Deps
@@ -19,6 +22,8 @@ from tradingagent.risk.rules import MinRiskReward
 from tradingagent.selftest.golden import GOLDEN_SYMBOL, GOLDEN_TIMEFRAME, golden_candles
 from tradingagent.selftest.runner import run_selftest
 from tradingagent.strategies import create_strategy
+
+logger = logging.getLogger(__name__)
 
 _http_get = default_get  # tests replace this to avoid the network
 
@@ -119,6 +124,16 @@ def _cmd_run(args: argparse.Namespace) -> int:
     except ConfigError as exc:
         print(f"Configuration problem: {exc}")
         return 2
+    # Spec §4.1 step 2: seed the archive before trading (idempotent and best-effort;
+    # a failure must never stop the worker).
+    try:
+        _seed_archive_on_run(config, setup.deps, args.db, config_dir)
+    except Exception as exc:  # pragma: no cover - defensive; the seed is best-effort
+        logger.exception("archive seed failed")
+        try:
+            setup.deps.notify.send_admin(f"Archive seed failed: {exc}")
+        except Exception:  # notifier problems must not stop the worker either
+            logger.exception("admin notification failed")
     if args.once:
         setup.refresh()  # answer pending Telegram commands (e.g. /approve) first
         signals = run_once(setup.deps, setup.scheduler)
@@ -138,6 +153,78 @@ def _cmd_run(args: argparse.Namespace) -> int:
         )
     except KeyboardInterrupt:
         print("Stopped.")
+    return 0
+
+
+def _seed_archive_on_run(
+    config: AppConfig, deps: Deps, db_path: str, config_dir: Path
+) -> None:
+    """Spec §4.1 step 2: seed the archive for every configured symbol before trading.
+
+    Runs on every `tradingagent run`; idempotent and cheap once the archive is long enough.
+    """
+    from tradingagent.adapters.data.seed import seed_archive
+    from tradingagent.learning.config import load_learning_config
+
+    data_dir = Path(db_path).parent
+    min_days = load_learning_config(config_dir).min_archive_days
+    if deps.archive is None:
+        print("seed: no archive configured, skipping")
+        return
+    summaries = seed_archive(
+        list(config.symbols.forex.symbols),
+        deps.archive,
+        data_dir,
+        min_days,
+        deps.clock.now(),
+        get=_http_get,
+        symbol_map=config.symbols.forex.symbol_map,
+    )
+    for line in summaries:
+        print(line)
+
+
+def _cmd_seed(args: argparse.Namespace) -> int:
+    """Seed and merge the candle archive (spec §5.4)."""
+    from tradingagent.adapters.data.seed import seed_archive
+    from tradingagent.adapters.storage.candle_archive import CandleArchive
+    from tradingagent.config.loader import load_config
+
+    config_dir = Path(args.config_dir)
+    data_dir = Path(args.db).parent
+    config = load_config(config_dir)
+    archive = CandleArchive(data_dir / "candles")
+    summaries = seed_archive(
+        list(config.symbols.forex.symbols),
+        archive,
+        data_dir,
+        int(args.min_days),
+        datetime.now(UTC),
+        get=_http_get,
+        symbol_map=config.symbols.forex.symbol_map,
+    )
+    for line in summaries:
+        print(line)
+    return 0
+
+
+def _cmd_download_history(args: argparse.Namespace) -> int:
+    """Download deep Dukascopy history (M1 -> 15m staging) and persist the basis offset."""
+    from tradingagent.adapters.data.seed import download_history
+    from tradingagent.config.loader import load_config
+
+    config_dir = Path(args.config_dir)
+    data_dir = Path(args.db).parent
+    config = load_config(config_dir)
+    summary = download_history(
+        args.symbol,
+        int(args.days),
+        datetime.now(UTC),
+        data_dir,
+        get=_http_get,
+        symbol_map=config.symbols.forex.symbol_map,
+    )
+    print(summary)
     return 0
 
 
@@ -340,6 +427,19 @@ def main(argv: list[str] | None = None) -> int:
         help="stop after this many minutes and run the shutdown phase",
     )
     run.set_defaults(func=_cmd_run)
+
+    seed = sub.add_parser("seed", help="seed and merge the candle archive")
+    seed.add_argument("--config-dir", default="config")
+    seed.add_argument("--db", default="data/agent.db")
+    seed.add_argument("--min-days", type=int, default=45)
+    seed.set_defaults(func=_cmd_seed)
+
+    download = sub.add_parser("download-history", help="download deep 15m history (Dukascopy)")
+    download.add_argument("--config-dir", default="config")
+    download.add_argument("--db", default="data/agent.db")
+    download.add_argument("--symbol", default="EUR_USD")
+    download.add_argument("--days", type=int, default=365)
+    download.set_defaults(func=_cmd_download_history)
 
     def add_common(parser: argparse.ArgumentParser) -> None:
         parser.add_argument("--config-dir", default="config")

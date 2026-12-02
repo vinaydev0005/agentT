@@ -226,11 +226,6 @@ def _fetch_closed(
     problems = validate_candles(
         candles, timeframe, max_gap_bars=d.max_gap_bars, calendar=d.calendar
     )
-    if not problems and d.archive is not None:
-        try:
-            d.archive.add(symbol, timeframe, candles.tail(3))
-        except Exception:  # archiving is best-effort and must never affect trading decisions
-            logger.exception("candle archive failed")
     return candles, problems
 
 
@@ -285,6 +280,18 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
         )
         _admin(d, f"Data provider failed for {event.symbol} {event.timeframe}: {problems[0]}")
         return approved
+    if candles is not None and d.archive is not None and not candles.empty and not problems:
+        # Archive the event timeframe (15m) tail and maintain the 1h file from it.
+        # A 12-bar tail covers three whole hours, so at least one complete hour exists.
+        # A frame that failed validation (dirty timestamps, inverted OHLC, stale data) never
+        # reaches the archive: the project's fail-closed rule keeps invented/bad bars out of
+        # the training corpus.
+        try:
+            tail = candles.tail(12)
+            d.archive.add(event.symbol, event.timeframe, tail)
+            d.archive.maintain_higher_timeframe(event.symbol, tail, "1h", "15m")
+        except Exception:  # archiving is best-effort and never affects trading decisions
+            logger.exception("candle archive failed")
     if problems:
         # Publish DataRejected event for all data quality issues
         d.bus.publish(

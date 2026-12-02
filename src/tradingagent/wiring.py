@@ -6,14 +6,12 @@ import logging
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
 from tradingagent.adapters.clock import SystemClock
 from tradingagent.adapters.config.env_loader import load_env
 from tradingagent.adapters.data.caching import CachingProvider
-from tradingagent.adapters.data.dukascopy_downloader import download_dukascopy_m1
 from tradingagent.adapters.data.fallback import FallbackProvider
 from tradingagent.adapters.data.oanda_provider import OandaProvider
 from tradingagent.adapters.data.ratelimit import RequestBudget, budgeted_get
@@ -39,7 +37,6 @@ from tradingagent.filters.fx_filters import (
     load_news_blackouts,
 )
 from tradingagent.fx.calendar import FxCalendar
-from tradingagent.fx.pips import default_spec
 from tradingagent.guards.kill_switch import KillSwitch
 from tradingagent.learning.overrides import OverrideStore
 from tradingagent.learning.predictor import ModelManager
@@ -322,24 +319,6 @@ def build_live(
         registry=registry,
     )
 
-    # Seed archive with deep history on first run (no 15m files yet)
-    candles_dir = data_dir / "candles"
-    if candles_dir.is_dir() and not any(candles_dir.glob("*_15m.csv")):
-        spec = default_spec(market.symbols[0])
-        end_dt = datetime.now(UTC)
-        start_dt = end_dt - timedelta(days=400)  # 1+ year
-        history_dir = data_dir / "history"
-        m1 = download_dukascopy_m1(
-            spec.symbol, start_dt, end_dt, history_dir / f"{spec.symbol}_m1.csv"
-        )
-        if not m1.empty:
-            archive.seed(
-                spec.symbol,
-                m1,
-                spec,
-                market.assumed_spread_pips,
-                history_dir / f"{spec.symbol}_basis.json",
-            )
     handler = CommandHandler(deps.store, overrides, proposals, kill_flag, clock)
     token, chat = env.get("TELEGRAM_BOT_TOKEN", ""), env.get("TELEGRAM_CHAT_ID", "")
     listener = (

@@ -535,14 +535,16 @@ def weekly_entries(tmp_path: Path) -> list:
 
 
 def test_seeded_archive_keeps_mid_only_and_learning_frames_carry_spread(tmp_path: Path) -> None:
+    from tradingagent.adapters.data.history import resample_ohlc
     from tradingagent.adapters.data.synthetic import generate_m1
     from tradingagent.fx.pips import default_spec
 
     spec = default_spec("EUR_USD")
     m1 = generate_m1(spec, start=datetime(2024, 3, 1, tzinfo=UTC), days=60, seed=1)
+    m15 = resample_ohlc(m1, "15m")
     archive = CandleArchive(tmp_path / "candles")
-    count = archive.seed("EUR_USD", m1, spec, 1.0, tmp_path / "EUR_USD_basis.json")
-    assert count == len(m1)
+    count = archive.seed("EUR_USD", "15m", m15)
+    assert count == len(m15)
 
     loaded = archive.load("EUR_USD", "15m")
     assert len(loaded) > 0

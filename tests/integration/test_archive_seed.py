@@ -1,4 +1,4 @@
-"""Integration tests for CandleArchive.seed() deep history merge."""
+"""Integration tests for the merge-style CandleArchive.seed() and the 1h file it rebuilds."""
 
 from __future__ import annotations
 
@@ -6,194 +6,107 @@ from pathlib import Path
 
 import pandas as pd
 
+from tradingagent.adapters.data.history import resample_ohlc
 from tradingagent.adapters.storage.candle_archive import CandleArchive
-from tradingagent.fx.pips import InstrumentSpec
+
+SYMBOL = "EUR_USD"
 
 
-def test_archive_seed_creates_15m_and_1h(tmp_path: Path) -> None:
-    """Archive seed writes both 15m and 1h CSV files with bid/ask columns."""
-    archive = CandleArchive(tmp_path / "candles")
-    spec = InstrumentSpec("EUR_USD", -4)
-
-    # Create dummy M1 data with bid/ask columns (as if from Dukascopy)
-    idx = pd.date_range("2024-01-01", periods=1000, freq="1min", tz="UTC")
-    m1 = pd.DataFrame(
+def _frame15(ts) -> pd.DataFrame:
+    n = len(ts)
+    return pd.DataFrame(
         {
-            "bid_open": 1.1,
-            "bid_high": 1.101,
-            "bid_low": 1.099,
-            "bid_close": 1.1005,
-            "ask_open": 1.1001,
-            "ask_high": 1.1011,
-            "ask_low": 1.0991,
-            "ask_close": 1.1006,
-            "volume": 100.0,
+            "open": [1.10 + i * 0.0001 for i in range(n)],
+            "high": [1.1005 + i * 0.0001 for i in range(n)],
+            "low": [1.0995 + i * 0.0001 for i in range(n)],
+            "close": [1.10 + i * 0.0001 for i in range(n)],
+            "volume": [100.0] * n,
         },
-        index=idx,
+        index=pd.DatetimeIndex(ts, tz="UTC"),
     )
 
-    count = archive.seed(
-        "EUR_USD", m1, spec, 1.0, tmp_path / "EUR_USD_basis.json"
-    )
 
-    # Should have written M1 bars (1000)
-    assert count == 1000
-
-    # Both 15m and 1h files should exist
-    assert (tmp_path / "candles" / "EUR_USD_15m.csv").is_file()
-    assert (tmp_path / "candles" / "EUR_USD_1h.csv").is_file()
-
-    # Load and verify structure: real bid/ask preserved
-    loaded_15m = archive.load("EUR_USD", "15m")
-    loaded_1h = archive.load("EUR_USD", "1h")
-
-    assert len(loaded_15m) > 0
-    assert len(loaded_1h) > 0
-    for col in ["bid_open", "bid_high", "bid_low", "bid_close"]:
-        assert col in loaded_15m.columns
-        assert col in loaded_1h.columns
-
-    # Basis file should exist
-    assert (tmp_path / "EUR_USD_basis.json").is_file()
-
-
-def test_archive_seed_respects_frozen_basis(tmp_path: Path) -> None:
-    """Second seed call with same basis should not duplicate data."""
+def test_seed_is_byte_identical_on_second_call(tmp_path: Path) -> None:
+    """Seeding the same frame twice leaves the archive file unchanged (idempotent)."""
     archive = CandleArchive(tmp_path / "candles")
-    spec = InstrumentSpec("EUR_USD", -4)
+    ts = pd.date_range("2024-01-02 08:00", periods=24, freq="15min", tz="UTC")
+    frame = _frame15(ts)
 
-    # Create M1 data for 2000 minutes
-    idx = pd.date_range("2024-01-01", periods=2000, freq="1min", tz="UTC")
-    m1 = pd.DataFrame(
-        {
-            "bid_open": 1.1,
-            "bid_high": 1.101,
-            "bid_low": 1.099,
-            "bid_close": 1.1005,
-            "ask_open": 1.1001,
-            "ask_high": 1.1011,
-            "ask_low": 1.0991,
-            "ask_close": 1.1006,
-            "volume": 100.0,
-        },
-        index=idx,
-    )
+    first = archive.seed(SYMBOL, "15m", frame)
+    second = archive.seed(SYMBOL, "15m", frame)
+    assert first == second == len(frame)
 
-    basis_path = tmp_path / "EUR_USD_basis.json"
-
-    # First seed
-    count1 = archive.seed("EUR_USD", m1, spec, 1.0, basis_path)
-    assert count1 == 2000
-
-    # Second seed with same data - should write 0 new bars
-    count2 = archive.seed("EUR_USD", m1, spec, 1.0, basis_path)
-    assert count2 == 0
-
-    # Files should not have doubled
-    loaded_15m = archive.load("EUR_USD", "15m")
-    assert len(loaded_15m) == len(archive.load("EUR_USD", "15m"))  # same on reload
+    path = archive.path(SYMBOL, "15m")
+    before = path.read_bytes()
+    archive.seed(SYMBOL, "15m", frame)
+    assert path.read_bytes() == before
 
 
-def test_archive_seed_appends_new_data(tmp_path: Path) -> None:
-    """Seed with newer M1 data appends to existing archive."""
+def test_seed_keeps_bars_the_sources_do_not_cover(tmp_path: Path) -> None:
+    """The archive never shrinks: bars only the archive holds are kept on re-seed."""
     archive = CandleArchive(tmp_path / "candles")
-    spec = InstrumentSpec("EUR_USD", -4)
+    old_ts = pd.DatetimeIndex(["2024-01-01 00:00", "2024-01-01 00:15"], tz="UTC")
+    archive.seed(SYMBOL, "15m", _frame15(old_ts))
 
-    # Initial data: Jan 1-2
-    idx1 = pd.date_range("2024-01-01", periods=1500, freq="1min", tz="UTC")
-    m1_old = pd.DataFrame(
-        {
-            "bid_open": 1.1,
-            "bid_high": 1.101,
-            "bid_low": 1.099,
-            "bid_close": 1.1005,
-            "ask_open": 1.1001,
-            "ask_high": 1.1011,
-            "ask_low": 1.0991,
-            "ask_close": 1.1006,
-            "volume": 100.0,
-        },
-        index=idx1,
-    )
+    # Newer frame that does not cover the oldest bar.
+    new_ts = pd.DatetimeIndex(["2024-01-01 00:15", "2024-01-01 00:30"], tz="UTC")
+    archive.seed(SYMBOL, "15m", _frame15(new_ts))
 
-    basis_path = tmp_path / "EUR_USD_basis.json"
-    count1 = archive.seed("EUR_USD", m1_old, spec, 1.0, basis_path)
-
-    # Newer data: Jan 3 (non-overlapping)
-    idx2 = pd.date_range("2024-01-03", periods=500, freq="1min", tz="UTC")
-    m1_new = pd.DataFrame(
-        {
-            "bid_open": 1.105,
-            "bid_high": 1.106,
-            "bid_low": 1.104,
-            "bid_close": 1.1055,
-            "ask_open": 1.1051,
-            "ask_high": 1.1061,
-            "ask_low": 1.1041,
-            "ask_close": 1.1056,
-            "volume": 150.0,
-        },
-        index=idx2,
-    )
-
-    count2 = archive.seed("EUR_USD", m1_new, spec, 1.0, basis_path)
-
-    # Should have appended the new data
-    assert count2 == 500
-    assert count1 + count2 == 2000  # total M1 bars processed
-
-    # Verify loaded data has both periods
-    loaded_15m = archive.load("EUR_USD", "15m")
-    assert len(loaded_15m) > 0
+    loaded = archive.load(SYMBOL, "15m")
+    assert pd.Timestamp("2024-01-01 00:00", tz="UTC") in loaded.index
+    assert len(loaded) == 3  # 00:00 kept, plus the two from the new frame
 
 
-def test_archive_seed_empty_m1_returns_zero(tmp_path: Path) -> None:
-    """Empty M1 frame returns 0 without writing files."""
+def test_seed_never_stores_invented_quotes(tmp_path: Path) -> None:
+    """The seeded 15m file has exactly the archive columns: no bid_*, ask_*, synthetic_spread."""
     archive = CandleArchive(tmp_path / "candles")
-    spec = InstrumentSpec("EUR_USD", -4)
+    ts = pd.date_range("2024-01-02 08:00", periods=12, freq="15min", tz="UTC")
+    invented = _frame15(ts).copy()
+    invented["bid_close"] = invented["close"] - 0.0005
+    invented["ask_close"] = invented["close"] + 0.0005
+    invented["synthetic_spread"] = True
 
-    m1_empty = pd.DataFrame(
-        columns=[
-            "bid_open",
-            "bid_high",
-            "bid_low",
-            "bid_close",
-            "ask_open",
-            "ask_high",
-            "ask_low",
-            "ask_close",
-            "volume",
-        ],
-        index=pd.DatetimeIndex([], tz="UTC"),
-    )
-
-    count = archive.seed("EUR_USD", m1_empty, spec, 1.0, tmp_path / "basis.json")
-    assert count == 0
+    archive.seed(SYMBOL, "15m", invented)
+    loaded = archive.load(SYMBOL, "15m")
+    assert list(loaded.columns) == ["open", "high", "low", "close", "volume"]
+    assert not any(c.startswith(("bid_", "ask_")) for c in loaded.columns)
+    assert "synthetic_spread" not in loaded.columns
 
 
-def test_archive_seed_converts_mid_only_to_bid_ask(tmp_path: Path) -> None:
-    """Seed accepts mid-only M1 (from synthetic) but keeps the archive mid-only OHLC.
-
-    The synthetic bid/ask are only for cost modelling downstream; invented quotes are never
-    stored in the archive (the synthetic_spread marker makes add() drop them).
-    """
+def test_one_hour_file_is_the_resampling_of_the_fifteen(tmp_path: Path) -> None:
+    """The 1h file equals the resampling of the merged 15m file (same bars, same OHLC)."""
     archive = CandleArchive(tmp_path / "candles")
-    spec = InstrumentSpec("EUR_USD", -4)
+    ts = pd.date_range("2024-01-02 08:00", periods=48, freq="15min", tz="UTC")
+    frame = _frame15(ts)
+    archive.seed(SYMBOL, "15m", frame)
 
-    # Mid-only M1 (simulating legacy archive data)
-    idx = pd.date_range("2024-01-01", periods=1000, freq="1min", tz="UTC")
-    m1_mid = pd.DataFrame(
-        {"open": 1.1, "high": 1.101, "low": 1.099, "close": 1.1005, "volume": 100.0},
-        index=idx,
+    written = archive.maintain_higher_timeframe(SYMBOL, frame, "1h", "15m")
+    expected_hours = len(frame) // 4
+    assert written == expected_hours  # 12 complete hours
+
+    loaded_15 = archive.load(SYMBOL, "15m")
+    loaded_1h = archive.load(SYMBOL, "1h")
+    expected = resample_ohlc(loaded_15, "1h")
+    # Only complete bins are written; with continuous data all bins are complete.
+    assert len(loaded_1h) == len(expected)
+    pd.testing.assert_frame_equal(
+        loaded_1h.sort_index(),
+        expected.sort_index(),
+        check_exact=False,
+        rtol=1e-6,
+        atol=1e-9,
+        check_freq=False,
     )
 
-    count = archive.seed(
-        "EUR_USD", m1_mid, spec, 1.0, tmp_path / "EUR_USD_basis.json"
-    )
 
-    assert count == 1000
-    loaded_15m = archive.load("EUR_USD", "15m")
-    assert len(loaded_15m) > 0
-    # Archive stays mid-only OHLC: no invented bid/ask columns stored.
-    assert not any(c.startswith(("bid_", "ask_")) for c in loaded_15m.columns)
-    assert "synthetic_spread" not in loaded_15m.columns
+def test_seed_invalidates_last_cache(tmp_path: Path) -> None:
+    """After seed(), add() believes the file ends at the new timestamp, not the old one."""
+    archive = CandleArchive(tmp_path / "candles")
+    ts1 = pd.DatetimeIndex(["2024-01-01 00:00", "2024-01-01 00:15"], tz="UTC")
+    archive.seed(SYMBOL, "15m", _frame15(ts1))
+
+    newer = pd.DatetimeIndex(["2024-01-01 00:30", "2024-01-01 00:45"], tz="UTC")
+    added = archive.add(SYMBOL, "15m", _frame15(newer))
+    assert added == 2
+    loaded = archive.load(SYMBOL, "15m")
+    assert len(loaded) == 4
