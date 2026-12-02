@@ -69,10 +69,12 @@ def fetch_yahoo_window(
 
 
 def basis_offset(yahoo: pd.DataFrame, dukascopy: pd.DataFrame) -> float:
-    """The median price difference between the two series over their overlap (price units).
+    """The amount to ADD to the Dukascopy bid series to reach Yahoo's mid scale.
 
-    Yahoo serves mid prices and Dukascopy bid prices; without this shift the merged
-    series has a jump at the seam. Zero when the two never overlap.
+    The convention is Yahoo minus Dukascopy: `offset = median(yahoo_close -
+    dukascopy_close)`, so for real data it is a small POSITIVE number (half a pip
+    to a pip, since the bid sits below the mid). `_seed_one` applies it with
+    `+ offset`; no further inversion is needed. Zero when the two never overlap.
     """
     if yahoo.empty or dukascopy.empty:
         return 0.0
@@ -81,7 +83,7 @@ def basis_offset(yahoo: pd.DataFrame, dukascopy: pd.DataFrame) -> float:
         return 0.0
     y = yahoo.loc[common, "close"].astype(float)
     d = dukascopy.loc[common, "close"].astype(float)
-    return float((d - y).median())
+    return float((y - d).median())
 
 
 def merge_frames(
@@ -219,6 +221,12 @@ def _seed_one(
 
     if dukascopy is not None and not dukascopy.empty:
         offset = load_basis(basis)
+        if offset is None and yahoo is None:
+            # Archive long enough (no Yahoo frame fetched) and no basis on disk:
+            # fetch Yahoo once to compute and persist the offset, then shift.
+            yahoo = fetch_yahoo_window(
+                symbol, "15m", YAHOO_SEED_DAYS, get=get, symbol_map=symbol_map, end=now
+            )
         if offset is None and yahoo is not None and not yahoo.empty:
             offset = basis_offset(yahoo, dukascopy)
             save_basis(basis, offset, now)
@@ -271,12 +279,18 @@ def download_history(
     duk_symbol = spec.base + spec.quote  # Dukascopy uses no underscore
     end = ensure_utc(now)
     start = end - timedelta(days=days)
+
+    # Fetch Yahoo and convert Dukascopy to plain columns BEFORE anything is
+    # written to disk. The invariant becomes "a staging file never exists
+    # without a persisted basis file": a failed Yahoo fetch leaves nothing
+    # behind.
+    yahoo = fetch_yahoo_window(
+        symbol, "15m", YAHOO_SEED_DAYS, get=get, symbol_map=symbol_map, end=now
+    )
     m1 = download(duk_symbol, start, end)
     if m1.empty:
         raise DataUnavailableError(f"Dukascopy returned no bars for {duk_symbol}")
     m15 = resample_ohlc(m1, "15m")
-    staging = _staging_path(data_dir, symbol)
-    staging.parent.mkdir(parents=True, exist_ok=True)
     renamed = m15.copy()
     for src, dst in (
         ("bid_open", "open"),
@@ -290,18 +304,21 @@ def download_history(
         columns=[c for c in renamed.columns if c.startswith(("bid_", "ask_"))]
     )
     keep = [c for c in renamed.columns if c in ("open", "high", "low", "close", "volume")]
-    save_candles(renamed[keep], staging)
+
     # Persist / refresh the basis offset against Yahoo's mid (one request).
-    yahoo = fetch_yahoo_window(
-        symbol, "15m", YAHOO_SEED_DAYS, get=get, symbol_map=symbol_map, end=now
-    )
     offset = basis_offset(yahoo, renamed) if not yahoo.empty else 0.0
     save_basis(_basis_path(data_dir, symbol), offset, now)
+
+    # Now stage the raw Dukascopy bid series in plain column shape. Prices are
+    # NOT shifted here; the seeder applies the persisted offset later.
+    staging = _staging_path(data_dir, symbol)
+    staging.parent.mkdir(parents=True, exist_ok=True)
+    save_candles(renamed[keep], staging)
     first = renamed.index.min()
     last = renamed.index.max()
     pips = price_to_pips(spec, offset)
     return (
         f"{symbol}: wrote {len(renamed)} 15m bars "
         f"({first.date()} -> {last.date()}) to {staging.name}; "
-        f"basis offset {offset:+.5f} ({pips:+.2f} pips)"
+        f"basis offset {offset:+.5f} ({pips:+.2f} pips) added to the Dukascopy bid series"
     )

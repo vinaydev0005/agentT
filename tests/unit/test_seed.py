@@ -9,13 +9,16 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from tradingagent.adapters.data.history import save_candles
 from tradingagent.adapters.data.seed import (
     YAHOO_SEED_DAYS,
     basis_offset,
     download_history,
     fetch_yahoo_window,
     merge_frames,
+    seed_archive,
 )
+from tradingagent.adapters.storage.candle_archive import CandleArchive
 from tradingagent.domain.errors import DataUnavailableError
 
 SYMBOL = "EUR_USD"
@@ -80,7 +83,7 @@ def test_basis_offset_median_over_overlap() -> None:
     dukascopy = _frame(
         ["2024-01-01 00:00", "2024-01-01 00:15", "2024-01-01 00:30"], [1.1, 2.1, 3.1]
     )
-    assert basis_offset(yahoo, dukascopy) == pytest.approx(0.1)
+    assert basis_offset(yahoo, dukascopy) == pytest.approx(-0.1)
 
 
 def test_basis_offset_zero_without_overlap() -> None:
@@ -92,7 +95,7 @@ def test_basis_offset_zero_without_overlap() -> None:
 def test_basis_offset_overlap_is_by_timestamp_not_position() -> None:
     yahoo = _frame(["2024-01-01 00:00", "2024-01-01 00:15"], [1.0, 2.0])
     dukascopy = _frame(["2024-01-01 00:15", "2024-01-01 00:30"], [2.1, 3.1])
-    assert basis_offset(yahoo, dukascopy) == pytest.approx(0.1)
+    assert basis_offset(yahoo, dukascopy) == pytest.approx(-0.1)
 
 
 def test_basis_offset_empty() -> None:
@@ -181,10 +184,10 @@ def test_shifted_dukascopy_lands_on_yahoo_scale() -> None:
         [1.0 + offset, 2.0 + offset, 3.0 + offset],
     )
     off = basis_offset(yahoo, dukascopy)
-    assert off == pytest.approx(offset)
-    # After shifting Dukascopy by -offset the seam has no jump: close is continuous.
+    assert off == pytest.approx(-offset)
+    # Applying the convention: Dukascopy + off lands on Yahoo's mid scale.
     shifted = dukascopy.copy()
-    shifted["close"] = shifted["close"] - off
+    shifted["close"] = shifted["close"] + off
     combined = merge_frames(yahoo, shifted, None, ["close"])
     diffs = combined["close"].diff().abs().dropna()
     # No jump larger than the per-bar move (0 => perfectly seamless across sources here).
@@ -262,14 +265,16 @@ def test_download_history_stages_bid_ohlc_and_writes_basis(tmp_path: Path) -> No
     assert staged["close"].tolist() == pytest.approx([1.1000, 1.1001])
     assert staged["open"].tolist() == pytest.approx([1.0999, 1.1000])
     assert "bid_close" not in staged.columns and "ask_close" not in staged.columns
-    # Basis file written with the offset vs Yahoo mid.
+    # Basis file written with the offset vs Yahoo mid (convention: amount to ADD
+    # to the Dukascopy bid series to reach Yahoo's mid scale: y - d).
     basis = json.loads((data_dir / "history" / "EUR_USD_basis.json").read_text())
-    assert abs(basis["offset"] - (-0.001)) < 1e-9  # d - y = -0.001 (bid vs mid)
+    assert abs(basis["offset"] - 0.001) < 1e-9  # y - d = 0.001 (bid vs mid)
     assert "computed_at" in basis
     # One Yahoo request made.
     assert len(requests) == 1
     assert "EURUSD=X" in requests[0][0]
-    assert summary is not None and "basis offset" in summary
+    # Summary line states which way the offset points.
+    assert summary is not None and "added to the Dukascopy bid series" in summary
 
 
 def test_download_history_uses_bid_for_offset_not_ask(tmp_path: Path) -> None:
@@ -315,8 +320,8 @@ def test_download_history_uses_bid_for_offset_not_ask(tmp_path: Path) -> None:
         data_dir=tmp_path / "data", get=get, download=download,
     )
     basis = json.loads((tmp_path / "data" / "history" / "EUR_USD_basis.json").read_text())
-    # bid close 1.0 vs yahoo close 1.05 => offset -0.05; ask (99.0) NOT used.
-    assert abs(basis["offset"] - (-0.05)) < 1e-9
+    # y - d = 1.05 - 1.0 = +0.05 (convention: amount to ADD to bid to reach mid).
+    assert abs(basis["offset"] - 0.05) < 1e-9
 
 
 def test_download_history_raises_when_dukascopy_empty(tmp_path: Path) -> None:
@@ -328,3 +333,162 @@ def test_download_history_raises_when_dukascopy_empty(tmp_path: Path) -> None:
             SYMBOL, days=1, now=datetime(2024, 1, 3, tzinfo=UTC),
             data_dir=tmp_path / "data", download=download,
         )
+
+
+def test_seed_archive_uses_persisted_basis_for_dukascopy_only_bar(tmp_path: Path) -> None:
+    """Finding 2: seed_archive honours a pre-written basis file for Dukascopy-only bars.
+
+    Pre-write `data/history/EUR_USD_15m.csv` (Dukascopy staging) with a bar outside
+    Yahoo's window plus an overlapping bar; pre-write `data/history/EUR_USD_basis.json`.
+    Stub Yahoo to return the overlapping bar at mid.
+    Assert the Dukascopy-only bar shifts onto Yahoo's mid scale and Yahoo wins the overlap.
+    """
+    from tradingagent.adapters.data.seed import _basis_path, save_basis
+
+    data_dir = tmp_path / "data"
+    history = data_dir / "history"
+    history.mkdir(parents=True, exist_ok=True)
+
+    now = datetime(2025, 1, 2, 12, 0, tzinfo=UTC)
+    overlap = pd.Timestamp("2025-01-02 09:00", tz="UTC")
+    only_bar = pd.Timestamp("2024-06-01 09:00", tz="UTC")
+
+    # Pre-write the staging file: Dukascopy bid bars below Yahoo's mid scale.
+    staging_frame = pd.DataFrame(
+        {
+            "open": [1.0999, 1.0999],
+            "high": [1.1001, 1.1001],
+            "low": [1.0997, 1.0997],
+            "close": [1.1000, 1.1000],
+            "volume": [100.0, 100.0],
+        },
+        index=pd.DatetimeIndex([only_bar, overlap], tz="UTC"),
+    )
+    save_candles(staging_frame, history / f"{SYMBOL}_15m.csv")
+    # Pre-write the basis file (convention: amount to ADD to bid to reach mid).
+    save_basis(_basis_path(data_dir, SYMBOL), 0.001, now)
+
+    # Stub Yahoo: returns only the overlapping bar at mid (1.1010), not forming.
+    yahoo = pd.DataFrame(
+        {
+            "open": [1.1009],
+            "high": [1.1011],
+            "low": [1.1007],
+            "close": [1.1010],
+            "volume": [50.0],
+        },
+        index=pd.DatetimeIndex([overlap], tz="UTC"),
+    )
+    requests: list = []
+
+    def get(url: str, headers) -> tuple[int, str]:
+        requests.append((url, dict(headers)))
+        stamps = [int(ts.timestamp()) for ts in yahoo.index]
+        quote = {k: [float(v) for v in yahoo[k]] for k in ("open", "high", "low", "close")}
+        quote["volume"] = [float(v) for v in yahoo["volume"]]
+        body = {
+            "chart": {
+                "result": [{"timestamp": stamps, "indicators": {"quote": [quote]}}],
+                "error": None,
+            }
+        }
+        return 200, json.dumps(body)
+
+    archive = CandleArchive(tmp_path / "candles")
+    seed_archive(
+        [SYMBOL], archive, data_dir, min_days=45, now=now, get=get,
+    )
+
+    loaded = archive.load(SYMBOL, "15m")
+    # Dukascopy-only bar shifted by the persisted +0.001: 1.1009 -> 1.1010 (on mid scale).
+    assert loaded.loc[only_bar, "close"] == pytest.approx(1.1010)
+    # Overlapping bar: Yahoo wins the overlap -> 1.1010.
+    assert loaded.loc[overlap, "close"] == pytest.approx(1.1010)
+    assert len(loaded) == 2
+    assert len(requests) == 1  # exactly one Yahoo request.
+
+
+def test_seed_archive_fetchs_yahoo_when_staging_without_basis(tmp_path: Path) -> None:
+    """Finding 3: long archive + staging file + NO basis file -> still shifts onto Yahoo's mid.
+
+    The seeder takes the "not short" branch (archive already long enough), so no Yahoo
+    frame is fetched initially. With a staging file but no basis file, `_seed_one` fetches
+    Yahoo once to compute and persist the offset, then shifts the Dukascopy-only bars onto
+    Yahoo's mid scale. The basis file is written afterwards.
+    """
+    data_dir = tmp_path / "data"
+    history = data_dir / "history"
+    history.mkdir(parents=True, exist_ok=True)
+
+    now = datetime(2025, 1, 2, 12, 0, tzinfo=UTC)
+    only_bar = pd.Timestamp("2024-03-01 09:00", tz="UTC")
+
+    # Pre-write a LONG archive spanning several days (satisfies min_days=1 -> not short,
+    # so no Yahoo frame is fetched in the initial branch).
+    archive = CandleArchive(tmp_path / "candles")
+    long_ts = pd.date_range("2024-11-01", periods=300, freq="15min", tz="UTC")
+    long_frame = pd.DataFrame(
+        {
+            "open": [1.1000] * 300,
+            "high": [1.1005] * 300,
+            "low": [1.0995] * 300,
+            "close": [1.1000] * 300,
+            "volume": [100.0] * 300,
+        },
+        index=long_ts,
+    )
+    archive.seed(SYMBOL, "15m", long_frame)
+
+    # Dukascopy staging bar far outside any Yahoo fetch; mid is 1.1010 elsewhere.
+    staging_frame = pd.DataFrame(
+        {
+            "open": [1.0999],
+            "high": [1.1001],
+            "low": [1.0997],
+            "close": [1.1000],
+            "volume": [100.0],
+        },
+        index=pd.DatetimeIndex([only_bar], tz="UTC"),
+    )
+    save_candles(staging_frame, history / f"{SYMBOL}_15m.csv")
+    # Deliberately NO basis file written yet.
+
+    # Stub Yahoo: one bar overlapping the staging bar at mid 1.1010, so the offset is +0.001.
+    overlap = pd.Timestamp("2024-03-01 09:00", tz="UTC")
+    yahoo = pd.DataFrame(
+        {
+            "open": [1.1009],
+            "high": [1.1011],
+            "low": [1.1007],
+            "close": [1.1010],
+            "volume": [50.0],
+        },
+        index=pd.DatetimeIndex([overlap], tz="UTC"),
+    )
+    requests: list = []
+
+    def get(url: str, headers) -> tuple[int, str]:
+        requests.append((url, dict(headers)))
+        stamps = [int(ts.timestamp()) for ts in yahoo.index]
+        quote = {k: [float(v) for v in yahoo[k]] for k in ("open", "high", "low", "close")}
+        quote["volume"] = [float(v) for v in yahoo["volume"]]
+        body = {
+            "chart": {
+                "result": [{"timestamp": stamps, "indicators": {"quote": [quote]}}],
+                "error": None,
+            }
+        }
+        return 200, json.dumps(body)
+
+    seed_archive(
+        [SYMBOL], archive, data_dir, min_days=1, now=now, get=get,
+    )
+
+    loaded = archive.load(SYMBOL, "15m")
+    # Dukascopy-only bar shifted onto Yahoo's mid scale: 1.1000 + 0.001 = 1.1010.
+    assert loaded.loc[only_bar, "close"] == pytest.approx(1.1010)
+    # Basis file written afterwards by the recovery path.
+    basis_path = history / f"{SYMBOL}_basis.json"
+    assert basis_path.is_file()
+    assert abs(json.loads(basis_path.read_text())["offset"] - 0.001) < 1e-6
+    assert len(requests) == 1  # exactly one Yahoo request on the recovery path.
