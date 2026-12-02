@@ -87,6 +87,7 @@ def test_run_loop_processes_pings_and_survives_errors(monkeypatch) -> None:
             raise RuntimeError("unexpected")  # must not stop the loop
 
     monkeypatch.setattr("tradingagent.engine.scheduler.run_once", fake_run_once)
+    monkeypatch.setattr("tradingagent.engine.scheduler.run_shutdown", lambda *a, **k: None)
     sched = CandleScheduler(["EUR_USD"], ["15m"], delay_seconds=5)
     run_loop(
         None,
@@ -104,6 +105,7 @@ def test_run_loop_processes_pings_and_survives_errors(monkeypatch) -> None:
 
 def test_run_loop_refreshes_every_pass_and_sleeps_in_short_slices(monkeypatch) -> None:
     monkeypatch.setattr("tradingagent.engine.scheduler.run_once", lambda deps, sched, now: [])
+    monkeypatch.setattr("tradingagent.engine.scheduler.run_shutdown", lambda *a, **k: None)
     clock = FakeClock(t(12, 0, 10))
     sleeps: list[float] = []
     refreshed: list[int] = []
