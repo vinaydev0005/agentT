@@ -1,0 +1,37 @@
+name: Bootstrap Archive
+
+on:
+  workflow_dispatch:
+    inputs:
+      symbol:
+        description: "pair to download the deep history for (e.g. EUR_USD)"
+        required: false
+        default: "EUR_USD"
+      days:
+        description: "how many days of 15m history to download"
+        required: false
+        default: "365"
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350          # the 6h Actions cap, minus a margin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: pip install -e ".[dev]"
+      - name: Download the deep history
+        run: |
+          python -m tradingagent download-history --config-dir config --db data/agent.db \
+            --symbol "${{ inputs.symbol }}" --days ${{ inputs.days }}
+      - name: Save the staging cache
+        uses: actions/cache/save@v4
+        with:
+          path: data/
+          key: state-v1-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}

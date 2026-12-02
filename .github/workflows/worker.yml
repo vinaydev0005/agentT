@@ -1,0 +1,75 @@
+name: 24x7 Signal Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      previous_run:
+        description: "id of the worker run that handed over to this one"
+        required: false
+        default: ""
+
+permissions:
+  actions: write   # dispatch the next run
+  contents: read   # checkout
+
+concurrency:
+  group: agent-worker
+  cancel-in-progress: false
+
+env:
+  TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+  TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+  TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
+  TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+  OANDA_API_KEY: ${{ secrets.OANDA_API_KEY }}
+  ACCOUNT_EQUITY: ${{ secrets.ACCOUNT_EQUITY }}
+  HEALTHCHECK_URL: ${{ secrets.HEALTHCHECK_URL }}
+
+jobs:
+  worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355          # 5h55m < the 6h Actions limit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: pip install -e ".[dev]"
+      - name: Restore state cache
+        id: state
+        uses: actions/cache/restore@v4
+        with:
+          path: data/
+          key: state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: state-v1-
+      - name: Seed the archive
+        run: |
+          python -m tradingagent seed --config-dir config --db data/agent.db --min-days 45
+      - name: Selftest
+        run: python -m tradingagent selftest --config-dir config
+      - name: Report the handover
+        run: 'echo "previous run: ${{ inputs.previous_run }}"'
+      - name: Run the worker
+        run: |
+          python -m tradingagent run --config-dir config --db data/agent.db --max-minutes 340
+      - name: Save state cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: data/
+          key: state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+  handoff:
+    needs: worker
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dispatch the next worker
+        run: |
+          gh workflow run worker.yml --repo "${{ github.repository }}" \
+            -f previous_run="${{ github.run_id }}"
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -1,0 +1,43 @@
+name: Worker Watchdog
+
+on:
+  schedule:
+    - cron: "*/6 * * * *"
+
+permissions:
+  actions: write   # dispatch the worker
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Is the worker chain alive?
+        id: check
+        run: |
+          set -uo pipefail
+          RUNS="$RUNNER_TEMP/worker_runs.json"
+          if ! gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/worker.yml/runs?per_page=50" > "$RUNS"; then
+            echo "the API call failed - not dispatching (a dispatch storm is worse than a late repair)"
+            echo "alive=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CUTOFF="$(date -u -d '30 minutes ago' +%Y-%m-%dT%H:%M:%SZ)"
+          LIVE=$(jq '[.workflow_runs[] | select(.status == "in_progress")] | length' "$RUNS")
+          RECENT=$(jq --arg cutoff "$CUTOFF" \
+            '[.workflow_runs[] | select(.status == "completed" and .updated_at > $cutoff)] | length' "$RUNS")
+          echo "live=$LIVE recent=$RECENT"
+          if [ "$LIVE" -gt 0 ] || [ "$RECENT" -gt 0 ]; then
+            echo "alive=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "alive=false" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Dispatch the worker if the chain is broken
+        if: steps.check.outputs.alive == 'false'
+        run: gh workflow run worker.yml --repo "${{ github.repository }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
