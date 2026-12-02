@@ -45,8 +45,11 @@
 def test_no_tuple_index_deprecation():
     import pandas as pd
     import warnings
+
     warnings.filterwarnings("error", category=FutureWarning, module="pandas")
-    df = pd.DataFrame({"a": [1,2], "b": [3,4]}, index=pd.MultiIndex.from_tuples([("x",1),("x",2)]))
+    df = pd.DataFrame(
+        {"a": [1, 2], "b": [3, 4]}, index=pd.MultiIndex.from_tuples([("x", 1), ("x", 2)])
+    )
     # This should NOT raise FutureWarning in our fixed code
     result = df.xs("x", level=0)
     assert len(result) == 2
@@ -167,8 +170,16 @@ from typing import Mapping
 import os
 from dotenv import load_dotenv
 
-_SENSITIVE_KEYS = {"TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "TELEGRAM_ADMIN_CHAT_ID",
-                   "TWELVEDATA_API_KEY", "OANDA_API_KEY", "ACCOUNT_EQUITY", "HEALTHCHECK_URL"}
+_SENSITIVE_KEYS = {
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_CHAT_ID",
+    "TELEGRAM_ADMIN_CHAT_ID",
+    "TWELVEDATA_API_KEY",
+    "OANDA_API_KEY",
+    "ACCOUNT_EQUITY",
+    "HEALTHCHECK_URL",
+}
+
 
 def load_env(config_dir: Path) -> dict[str, str]:
     """Load .env from config_dir, return merged env dict with secrets masked for logging."""
@@ -176,6 +187,7 @@ def load_env(config_dir: Path) -> dict[str, str]:
     if env_path.is_file():
         load_dotenv(env_path, override=False)
     return dict(os.environ)
+
 
 def mask_secrets(env: Mapping[str, str]) -> dict[str, str]:
     """Return copy with sensitive values masked for safe logging."""
@@ -196,6 +208,7 @@ logger.info("Environment loaded: %s", mask_secrets(env))
 ```python
 # cli.py:93 - before build_live call
 from tradingagent.adapters.config.env_loader import load_env
+
 env = load_env(config_dir)
 setup = build_live(config, config_dir, env, db_path=args.db)
 ```
@@ -205,6 +218,7 @@ setup = build_live(config, config_dir, env, db_path=args.db)
 # tests/unit/test_env_loader.py
 def test_env_loader_masks_secrets(tmp_path):
     from tradingagent.adapters.config.env_loader import load_env, mask_secrets
+
     (tmp_path / ".env").write_text("TELEGRAM_BOT_TOKEN=secret123\nPUBLIC=value")
     env = load_env(tmp_path)
     masked = mask_secrets(env)
@@ -243,6 +257,7 @@ import sys
 from typing import Mapping
 from tradingagent.adapters.config.env_loader import mask_secrets
 
+
 class SecretRedactingFormatter(logging.Formatter):
     def __init__(self, env: Mapping[str, str] | None = None):
         super().__init__("%(asctime)s %(levelname)s %(name)s: %(message)s", datefmt="%H:%M:%S")
@@ -254,6 +269,7 @@ class SecretRedactingFormatter(logging.Formatter):
             if secret in msg:
                 msg = msg.replace(secret, masked)
         return msg
+
 
 def setup_logging(level: str = "INFO", env: Mapping[str, str] | None = None) -> None:
     handler = logging.StreamHandler(sys.stdout)
@@ -269,6 +285,7 @@ def setup_logging(level: str = "INFO", env: Mapping[str, str] | None = None) -> 
 # cli.py:_cmd_run - add at start
 from tradingagent.adapters.logging.setup import setup_logging
 from tradingagent.adapters.config.env_loader import load_env
+
 env = load_env(config_dir)
 setup_logging(env=env)
 ```
@@ -279,6 +296,7 @@ setup_logging(env=env)
 def test_logging_redacts_secrets(capsys):
     from tradingagent.adapters.logging.setup import setup_logging
     import logging
+
     setup_logging(env={"TELEGRAM_BOT_TOKEN": "secret123", "PUBLIC": "value"})
     logger = logging.getLogger("test")
     logger.info("Token is TELEGRAM_BOT_TOKEN")
@@ -319,16 +337,21 @@ class MarketConfig(_Strict):
 - [ ] **Step 2: Pass config to orchestrator Deps**
 ```python
 # wiring.py:225 - add market.max_bar_lag_bars to Deps
-max_gap_bars=market.max_bar_lag_bars,
+max_gap_bars = (market.max_bar_lag_bars,)
 ```
 
 - [ ] **Step 3: Relax stale data check in orchestrator.py**
 ```python
 # orchestrator.py:179-182 - replace hard fail with warning
 last_close = candles.index[-1].to_pydatetime() + timeframe_to_timedelta(event.timeframe)
-lag_bars = int((event.at - last_close).total_seconds() / timeframe_to_timedelta(event.timeframe).total_seconds())
+lag_bars = int(
+    (event.at - last_close).total_seconds()
+    / timeframe_to_timedelta(event.timeframe).total_seconds()
+)
 if lag_bars > d.max_gap_bars:
-    problems.append(f"stale data: newest candle closed {last_close}, expected {event.at} (lag {lag_bars} bars, max {d.max_gap_bars})")
+    problems.append(
+        f"stale data: newest candle closed {last_close}, expected {event.at} (lag {lag_bars} bars, max {d.max_gap_bars})"
+    )
 # Remove: if candles is None or problems: return approved
 # Instead: if candles is None: return approved  (only fail on provider error, not lag)
 ```
@@ -475,12 +498,14 @@ from tradingagent.fx.pips import InstrumentSpec
 
 TICK_URL = "https://datafeed.dukascopy.com/datafeed/{symbol}/{year}/{month:02d}/{day:02d}/{hour:02d}h_ticks.bi5"
 
+
 def download_dukascopy_m1(symbol: str, start: datetime, end: datetime, dest: Path) -> pd.DataFrame:
     """Download Dukascopy tick .bi5 files, parse, aggregate to M1 OHLC."""
     # Implementation: iterate hours, download .bi5, LZMA decompress, parse 20-byte records
     # >3I2f = ms_of_day, ask_price, bid_price, ask_vol, bid_vol (prices * 1e5)
     # Aggregate to M1: open=first, high=max, low=min, close=last, bid/ask separate
     pass
+
 
 def aggregate_ticks_to_m1(ticks: list[tuple[int, float, float, float, float]]) -> pd.DataFrame:
     """Convert tick records to M1 candles with bid/ask OHLC."""
@@ -490,37 +515,44 @@ def aggregate_ticks_to_m1(ticks: list[tuple[int, float, float, float, float]]) -
 - [ ] **Step 2: Add seed() to CandleArchive**
 ```python
 # candle_archive.py:11-60 - add after add()
-def seed(self, symbol: str, m1_frame: pd.DataFrame, spec: InstrumentSpec, spread_pips: float, basis_path: Path) -> int:
+def seed(
+    self,
+    symbol: str,
+    m1_frame: pd.DataFrame,
+    spec: InstrumentSpec,
+    spread_pips: float,
+    basis_path: Path,
+) -> int:
     """Merge deep M1 history into archive. Writes 15m + 1h. Frozen basis prevents rewrites."""
     from tradingagent.adapters.data.history import resample_ohlc, add_synthetic_spread
     from tradingagent.utils.timeutils import timeframe_to_timedelta
     import json
-    
+
     # Load frozen basis offset
     basis = {"m1_last": None}
     if basis_path.is_file():
         basis = json.loads(basis_path.read_text())
-    
+
     # Append only M1 newer than basis
     if basis["m1_last"] is not None:
         m1_new = m1_frame[m1_frame.index > pd.Timestamp(basis["m1_last"], tz="UTC")]
     else:
         m1_new = m1_frame
-    
+
     if m1_new.empty:
         return 0
-    
+
     # Resample to 15m and 1h with synthetic spread
     for tf in ("15m", "1h"):
         resampled = resample_ohlc(m1_new, tf)
         with_spread = add_synthetic_spread(resampled, spec, spread_pips)
         self.add(symbol, tf, with_spread)
-    
+
     # Update frozen basis
     basis["m1_last"] = m1_new.index[-1].isoformat()
     basis_path.parent.mkdir(parents=True, exist_ok=True)
     basis_path.write_text(json.dumps(basis))
-    
+
     return len(m1_new)
 ```
 
@@ -533,14 +565,22 @@ if not any((data_dir / "candles").glob("*_15m.csv")):
     from tradingagent.adapters.data.dukascopy_downloader import download_dukascopy_m1
     from tradingagent.fx.pips import default_spec
     from datetime import UTC, datetime, timedelta
-    
+
     before, after = -market.rollover_blackout_minutes[0], market.rollover_blackout_minutes[1]
     calendar = FxCalendar(rollover_before_minutes=before, rollover_after_minutes=after)
     spec = default_spec(market.symbols[0])  # Use first symbol for seed demo
     end = datetime.now(UTC)
     start = end - timedelta(days=400)  # 1+ year
-    m1 = download_dukascopy_m1(spec.symbol, start, end, data_dir / "history" / f"{spec.symbol}_m1.csv")
-    archive.seed(spec.symbol, m1, spec, market.assumed_spread_pips, data_dir / "history" / f"{spec.symbol}_basis.json")
+    m1 = download_dukascopy_m1(
+        spec.symbol, start, end, data_dir / "history" / f"{spec.symbol}_m1.csv"
+    )
+    archive.seed(
+        spec.symbol,
+        m1,
+        spec,
+        market.assumed_spread_pips,
+        data_dir / "history" / f"{spec.symbol}_basis.json",
+    )
 ```
 
 - [ ] **Step 4: Write integration test**
@@ -603,11 +643,16 @@ def load_frames(ctx: LearningContext, symbol: str, entry_tf: str, htf: str | Non
                 # Apply synthetic spread if archive lacks real bid/ask
                 from tradingagent.adapters.data.history import add_synthetic_spread
                 from tradingagent.fx.pips import default_spec
+
                 spec = default_spec(symbol)
                 if "bid_close" not in entry.columns:
-                    frames[(symbol, entry_tf)] = add_synthetic_spread(entry, spec, ctx.learning.spread_pips)
+                    frames[(symbol, entry_tf)] = add_synthetic_spread(
+                        entry, spec, ctx.learning.spread_pips
+                    )
                 if "bid_close" not in higher.columns:
-                    frames[(symbol, htf)] = add_synthetic_spread(higher, spec, ctx.learning.spread_pips)
+                    frames[(symbol, htf)] = add_synthetic_spread(
+                        higher, spec, ctx.learning.spread_pips
+                    )
                 frames[(symbol, htf)] = higher
                 return frames
     # ... rest unchanged
@@ -679,11 +724,13 @@ def promote_strategy(self, strategy: str, at: datetime) -> None:
     data["demoted"].pop(strategy, None)  # clear demotion if exists
     self._save(data)
 
+
 def demote_to_shadow(self, strategy: str, reason: str, at: datetime) -> None:
     data = self._edit()
     data["modes"][strategy] = "shadow"
     data["demoted"][strategy] = {"reason": reason, "at": at.isoformat()}
     self._save(data)
+
 
 def get_mode_override(self, strategy: str) -> str | None:
     return self._load()["modes"].get(strategy)
@@ -692,7 +739,9 @@ def get_mode_override(self, strategy: str) -> str | None:
 - [ ] **Step 3: Update _effective_mode in orchestrator.py to respect modes map**
 ```python
 # orchestrator.py:81-90
-def _effective_mode(d: Deps, active: ActiveStrategy, symbol: str, sessions: frozenset[str] | None) -> str:
+def _effective_mode(
+    d: Deps, active: ActiveStrategy, symbol: str, sessions: frozenset[str] | None
+) -> str:
     mode: str = active.mode
     if d.overrides is not None:
         # 1. Check explicit mode override (from /live command)
@@ -710,7 +759,9 @@ def _effective_mode(d: Deps, active: ActiveStrategy, symbol: str, sessions: froz
 - [ ] **Step 4: Update build_strategies to use override mode**
 ```python
 # wiring.py:78-92
-def build_strategies(config: AppConfig, overrides: OverrideStore | None = None) -> list[ActiveStrategy]:
+def build_strategies(
+    config: AppConfig, overrides: OverrideStore | None = None
+) -> list[ActiveStrategy]:
     active: list[ActiveStrategy] = []
     for name, cfg in config.strategies.items():
         if not cfg.enabled or cfg.mode == "off":
@@ -811,7 +862,7 @@ class PortfolioState:
     open_signals: int = 0
     realized_r_today: float = 0.0
     consecutive_losses: int = 0
-    net_exposure_r: float = 0.0          # NEW: sum of risk-to-stop across open signals (base +, quote -)
+    net_exposure_r: float = 0.0  # NEW: sum of risk-to-stop across open signals (base +, quote -)
     cooldown_until: datetime | None = None  # NEW: UTC time until which new signals blocked
 ```
 
@@ -879,19 +930,17 @@ class NetCurrencyExposure:
 # risk/rules.py
 class CooldownCandles:
     name = "cooldown_candles"
-    
+
     def __init__(self, candles: int) -> None:
         if candles < 0:
             raise ValueError("candles must be >= 0")
         self.candles = candles
-    
+
     def check(self, signal: Signal, state: PortfolioState) -> RiskDecision:
         if self.candles == 0:
             return RiskDecision.approve()
         if state.cooldown_until is not None and signal.timestamp < state.cooldown_until:
-            return RiskDecision.reject(
-                self.name, f"cooldown active until {state.cooldown_until}"
-            )
+            return RiskDecision.reject(self.name, f"cooldown active until {state.cooldown_until}")
         return RiskDecision.approve()
 ```
 
@@ -919,15 +968,17 @@ class MaxStopDistanceATR:
 # wiring.py:66-75
 def build_risk_chain(config: AppConfig) -> RiskChain:
     r = config.risk
-    return RiskChain([
-        MinRiskReward(r.min_risk_reward),
-        MaxOpenSignals(r.max_open_signals),
-        DailyLossLimit(r.daily_loss_limit_r),
-        ConsecutiveLossPause(r.consecutive_loss_pause),
-        NetCurrencyExposure(r.max_net_currency_exposure_pct, r.risk_per_trade_pct),
-        CooldownCandles(r.cooldown_candles),
-        MaxStopDistanceATR(r.max_stop_distance_atr),
-    ])
+    return RiskChain(
+        [
+            MinRiskReward(r.min_risk_reward),
+            MaxOpenSignals(r.max_open_signals),
+            DailyLossLimit(r.daily_loss_limit_r),
+            ConsecutiveLossPause(r.consecutive_loss_pause),
+            NetCurrencyExposure(r.max_net_currency_exposure_pct, r.risk_per_trade_pct),
+            CooldownCandles(r.cooldown_candles),
+            MaxStopDistanceATR(r.max_stop_distance_atr),
+        ]
+    )
 ```
 
 - [ ] **Step 7: Update risk.yaml with new defaults**
@@ -983,8 +1034,11 @@ git commit -m "feat: enforce four dead risk limits (exposure, cooldown, ATR, con
 ```python
 # sizing.py:32-39
 def units_for_risk(
-    equity: float, risk_pct: float, stop_distance: float, quote_to_account: float,
-    lot_step_units: int = 1000
+    equity: float,
+    risk_pct: float,
+    stop_distance: float,
+    quote_to_account: float,
+    lot_step_units: int = 1000,
 ) -> int:
     if equity <= 0 or risk_pct <= 0 or stop_distance <= 0 or quote_to_account <= 0:
         raise ValueError("equity, risk_pct, stop_distance and quote_to_account must be positive")
@@ -999,7 +1053,7 @@ def units_for_risk(
 - [ ] **Step 2: Pass equity to orchestrator via Deps**
 ```python
 # wiring.py:225 - add account_equity to Deps
-account_equity=float(env.get("ACCOUNT_EQUITY", "100")),
+account_equity = (float(env.get("ACCOUNT_EQUITY", "100")),)
 ```
 
 ```python
@@ -1027,7 +1081,9 @@ units = units_for_risk(
     rate,
 )
 # Attach to signal (extend Signal model or add to reason)
-signal.reason += f" | Units: {units} (risk {d.config.risk.risk_per_trade_pct}% of ${d.account_equity:.0f})"
+signal.reason += (
+    f" | Units: {units} (risk {d.config.risk.risk_per_trade_pct}% of ${d.account_equity:.0f})"
+)
 ```
 
 - [ ] **Step 4: Extend Signal model to carry units (optional, or use reason)**
@@ -1078,11 +1134,12 @@ git commit -m "feat: wire position sizing with ACCOUNT_EQUITY + lot_step=1000"
 def format_signal(signal: Signal) -> str:
     risk_pct = signal.risk_distance / signal.entry * 100
     reward_pct = signal.reward_distance / signal.entry * 100
-    
+
     # Age in minutes
     from datetime import UTC, datetime
+
     age_min = int((datetime.now(UTC) - signal.timestamp).total_seconds() / 60)
-    
+
     lines = [
         f"{signal.side.value} {signal.symbol} ({signal.timeframe})  [{signal.strategy}]",
         f"Entry: {_price(signal.entry)}",
@@ -1108,13 +1165,20 @@ def test_format_signal_includes_sizing_age_disclosure():
     from tradingagent.adapters.notify.formatting import format_signal
     from tradingagent.domain.models import Signal, Side
     from datetime import UTC, datetime
-    
+
     sig = Signal(
         timestamp=datetime.now(UTC),
-        symbol="EUR_USD", market="forex", timeframe="15m",
-        strategy="trend_pullback", strategy_version="1.0.0",
-        side=Side.BUY, entry=1.1000, stop_loss=1.0980, take_profit=1.1040,
-        reason="test", units=25000
+        symbol="EUR_USD",
+        market="forex",
+        timeframe="15m",
+        strategy="trend_pullback",
+        strategy_version="1.0.0",
+        side=Side.BUY,
+        entry=1.1000,
+        stop_loss=1.0980,
+        take_profit=1.1040,
+        reason="test",
+        units=25000,
     )
     text = format_signal(sig)
     assert "Size: 25,000 units" in text
@@ -1195,7 +1259,7 @@ def format_shadow_digest(signals: list[Signal]) -> str:
         for s in sigs[:3]:  # show first 3
             lines.append(f"    {s.side.value} {s.symbol} {s.timeframe} @ {s.entry:.5f}")
         if len(sigs) > 3:
-            lines.append(f"    ... and {len(sigs)-3} more")
+            lines.append(f"    ... and {len(sigs) - 3} more")
     return "\n".join(lines)
 ```
 
@@ -1366,16 +1430,18 @@ def test_proposal_survives_restart(tmp_path):
     from tradingagent.learning.proposals import ProposalStore, PENDING, approve
     from tradingagent.learning.overrides import OverrideStore
     from datetime import UTC, datetime
-    
+
     # Create proposal
     props = ProposalStore(tmp_path / "proposals")
     overrides = OverrideStore(tmp_path / "overrides.json")
-    p = props.create("params", "trend_pullback", {"params": {"ema_fast": 12}}, [], "test", datetime.now(UTC))
-    
+    p = props.create(
+        "params", "trend_pullback", {"params": {"ema_fast": 12}}, [], "test", datetime.now(UTC)
+    )
+
     # Simulate restart: new ProposalStore instance
     props2 = ProposalStore(tmp_path / "proposals")
     overrides2 = OverrideStore(tmp_path / "overrides.json")
-    
+
     # Approve after restart
     approve(p.id, props2, overrides2)
     assert overrides2.get_params("trend_pullback")["ema_fast"] == 12
@@ -1594,10 +1660,11 @@ from __future__ import annotations
 from urllib.request import urlopen
 from urllib.error import URLError
 
+
 class Heartbeat:
     def __init__(self, url: str | None) -> None:
         self.url = url
-    
+
     def __call__(self) -> None:
         if not self.url:
             return
