@@ -79,9 +79,7 @@ class CandleArchive:
             return int(len(self.load(symbol, timeframe)))
         incoming = frame.copy()
         invented = [
-            c
-            for c in incoming.columns
-            if c.startswith(("bid_", "ask_")) or c == "synthetic_spread"
+            c for c in incoming.columns if c.startswith(("bid_", "ask_")) or c == "synthetic_spread"
         ]
         if invented:
             incoming = incoming.drop(columns=invented)

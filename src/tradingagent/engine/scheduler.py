@@ -112,9 +112,8 @@ def run_loop(
     last_beat: datetime | None = None
     try:
         while max_iterations is None or iteration < max_iterations:
-            if (
-                max_minutes is not None
-                and (clock.now() - started) >= timedelta(minutes=max_minutes)
+            if max_minutes is not None and (clock.now() - started) >= timedelta(
+                minutes=max_minutes
             ):
                 logger.info("run deadline reached (%s minutes); shutting down", max_minutes)
                 break

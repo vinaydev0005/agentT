@@ -156,9 +156,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
-def _seed_archive_on_run(
-    config: AppConfig, deps: Deps, db_path: str, config_dir: Path
-) -> None:
+def _seed_archive_on_run(config: AppConfig, deps: Deps, db_path: str, config_dir: Path) -> None:
     """Spec §4.1 step 2: seed the archive for every configured symbol before trading.
 
     Runs on every `tradingagent run`; idempotent and cheap once the archive is long enough.

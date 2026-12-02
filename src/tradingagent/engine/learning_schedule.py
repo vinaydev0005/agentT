@@ -45,9 +45,7 @@ WEEKLY_PREFIX = "L2-"
 class LearningSchedule:
     """Decides whether the daily L1 cycle should run, from the disk marker store."""
 
-    def __init__(
-        self, log_path: Path | None, weekly: WeeklyConfig | None = None
-    ) -> None:
+    def __init__(self, log_path: Path | None, weekly: WeeklyConfig | None = None) -> None:
         self._log_path = Path(log_path) if log_path is not None else None
         self._weekly = weekly if weekly is not None else WeeklyConfig()
 

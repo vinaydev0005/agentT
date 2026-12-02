@@ -6,8 +6,15 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
-_SENSITIVE_KEYS = {"TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "TELEGRAM_ADMIN_CHAT_ID",
-                   "TWELVEDATA_API_KEY", "OANDA_API_KEY", "ACCOUNT_EQUITY", "HEALTHCHECK_URL"}
+_SENSITIVE_KEYS = {
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_CHAT_ID",
+    "TELEGRAM_ADMIN_CHAT_ID",
+    "TWELVEDATA_API_KEY",
+    "OANDA_API_KEY",
+    "ACCOUNT_EQUITY",
+    "HEALTHCHECK_URL",
+}
 
 
 def load_env(config_dir: Path) -> dict[str, str]:

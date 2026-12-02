@@ -275,9 +275,7 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
                 f"expected {event.at} (lag {lag_bars} bars, max {d.max_gap_bars})"
             )
     if candles is None:
-        d.bus.publish(
-            ComponentError(at=event.at, component="data_provider", detail=problems[0])
-        )
+        d.bus.publish(ComponentError(at=event.at, component="data_provider", detail=problems[0]))
         _admin(d, f"Data provider failed for {event.symbol} {event.timeframe}: {problems[0]}")
         return approved
     if candles is not None and d.archive is not None and not candles.empty and not problems:

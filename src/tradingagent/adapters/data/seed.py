@@ -300,9 +300,7 @@ def download_history(
     ):
         if src in renamed.columns:
             renamed[dst] = renamed[src].astype(float)
-    renamed = renamed.drop(
-        columns=[c for c in renamed.columns if c.startswith(("bid_", "ask_"))]
-    )
+    renamed = renamed.drop(columns=[c for c in renamed.columns if c.startswith(("bid_", "ask_"))])
     keep = [c for c in renamed.columns if c in ("open", "high", "low", "close", "volume")]
 
     # Persist / refresh the basis offset against Yahoo's mid (one request).
