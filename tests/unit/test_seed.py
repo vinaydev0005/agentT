@@ -42,15 +42,9 @@ def _frame(ts, closes, extra=None) -> pd.DataFrame:
 
 def test_merge_frames_priority_yahoo_then_dukascopy_then_archive() -> None:
     """Yahoo wins the overlap, Dukascopy wins over the archive, archive-only bars are kept."""
-    existing = _frame(
-        ["2024-01-01 00:00", "2024-01-01 00:15", "2024-01-01 00:30"], [1.0, 1.0, 1.0]
-    )
-    dukascopy = _frame(
-        ["2024-01-01 00:15", "2024-01-01 00:45"], [2.0, 2.0]
-    )
-    yahoo = _frame(
-        ["2024-01-01 00:30", "2024-01-01 00:45"], [3.0, 3.0]
-    )
+    existing = _frame(["2024-01-01 00:00", "2024-01-01 00:15", "2024-01-01 00:30"], [1.0, 1.0, 1.0])
+    dukascopy = _frame(["2024-01-01 00:15", "2024-01-01 00:45"], [2.0, 2.0])
+    yahoo = _frame(["2024-01-01 00:30", "2024-01-01 00:45"], [3.0, 3.0])
     merged = merge_frames(yahoo, dukascopy, existing, ["close"])
     expected_index = pd.DatetimeIndex(
         ["2024-01-01 00:00", "2024-01-01 00:15", "2024-01-01 00:30", "2024-01-01 00:45"],
@@ -63,9 +57,7 @@ def test_merge_frames_priority_yahoo_then_dukascopy_then_archive() -> None:
 def test_merge_frames_normalises_columns() -> None:
     """A source column absent from the archive schema never makes it into the file."""
     existing = _frame(["2024-01-01 00:00"], [1.0])
-    yahoo = _frame(
-        ["2024-01-01 00:00"], [2.0], extra={"volume": [100.0], "bid_close": [1.9]}
-    )
+    yahoo = _frame(["2024-01-01 00:00"], [2.0], extra={"volume": [100.0], "bid_close": [1.9]})
     merged = merge_frames(yahoo, None, existing, ["close"])
     assert list(merged.columns) == ["close"]
     assert "volume" not in merged.columns and "bid_close" not in merged.columns
@@ -77,9 +69,7 @@ def test_merge_frames_empty_inputs() -> None:
 
 
 def test_basis_offset_median_over_overlap() -> None:
-    yahoo = _frame(
-        ["2024-01-01 00:00", "2024-01-01 00:15", "2024-01-01 00:30"], [1.0, 2.0, 3.0]
-    )
+    yahoo = _frame(["2024-01-01 00:00", "2024-01-01 00:15", "2024-01-01 00:30"], [1.0, 2.0, 3.0])
     dukascopy = _frame(
         ["2024-01-01 00:00", "2024-01-01 00:15", "2024-01-01 00:30"], [1.1, 2.1, 3.1]
     )
@@ -137,8 +127,12 @@ def test_fetch_yahoo_window_one_request_with_range_60d() -> None:
     )
     requests: list = []
     out = fetch_yahoo_window(
-        SYMBOL, "15m", YAHOO_SEED_DAYS, get=_yahoo_get(frame, requests),
-        symbol_map={SYMBOL: "EURUSD=X"}, end=now,
+        SYMBOL,
+        "15m",
+        YAHOO_SEED_DAYS,
+        get=_yahoo_get(frame, requests),
+        symbol_map={SYMBOL: "EURUSD=X"},
+        end=now,
     )
     assert len(requests) == 1
     url = requests[0][0]
@@ -175,9 +169,7 @@ def test_fetch_yahoo_window_failure_raises_data_unavailable() -> None:
 
 def test_shifted_dukascopy_lands_on_yahoo_scale() -> None:
     """Merging a Dukascopy frame offset by a constant against Yahoo yields a seamless series."""
-    yahoo = _frame(
-        ["2024-01-01 00:00", "2024-01-01 00:15", "2024-01-01 00:30"], [1.0, 2.0, 3.0]
-    )
+    yahoo = _frame(["2024-01-01 00:00", "2024-01-01 00:15", "2024-01-01 00:30"], [1.0, 2.0, 3.0])
     offset = 0.002
     dukascopy = _frame(
         ["2024-01-01 00:00", "2024-01-01 00:15", "2024-01-01 00:30"],
@@ -251,8 +243,12 @@ def test_download_history_stages_bid_ohlc_and_writes_basis(tmp_path: Path) -> No
 
     data_dir = tmp_path / "data"
     summary = download_history(
-        SYMBOL, days=1, now=datetime(2024, 1, 3, tzinfo=UTC),
-        data_dir=data_dir, get=get, download=download,
+        SYMBOL,
+        days=1,
+        now=datetime(2024, 1, 3, tzinfo=UTC),
+        data_dir=data_dir,
+        get=get,
+        download=download,
     )
 
     # Dukascopy symbol used no underscore.
@@ -282,8 +278,14 @@ def test_download_history_uses_bid_for_offset_not_ask(tmp_path: Path) -> None:
 
     duk = pd.DataFrame(
         {
-            "bid_open": [1.0], "bid_high": [1.01], "bid_low": [0.99], "bid_close": [1.0],
-            "ask_open": [99.0], "ask_high": [99.1], "ask_low": [98.9], "ask_close": [99.0],
+            "bid_open": [1.0],
+            "bid_high": [1.01],
+            "bid_low": [0.99],
+            "bid_close": [1.0],
+            "ask_open": [99.0],
+            "ask_high": [99.1],
+            "ask_low": [98.9],
+            "ask_close": [99.0],
             "volume": [100.0],
         },
         index=pd.DatetimeIndex(["2024-01-02 00:00"], tz="UTC"),
@@ -298,8 +300,7 @@ def test_download_history_uses_bid_for_offset_not_ask(tmp_path: Path) -> None:
 
     def get(url: str, headers) -> tuple[int, str]:
         quote = {
-            k: [float(v) for v in yahoo[k]]
-            for k in ("open", "high", "low", "close", "volume")
+            k: [float(v) for v in yahoo[k]] for k in ("open", "high", "low", "close", "volume")
         }
         return 200, json.dumps(
             {
@@ -316,8 +317,12 @@ def test_download_history_uses_bid_for_offset_not_ask(tmp_path: Path) -> None:
         )
 
     download_history(
-        SYMBOL, days=1, now=datetime(2024, 1, 3, tzinfo=UTC),
-        data_dir=tmp_path / "data", get=get, download=download,
+        SYMBOL,
+        days=1,
+        now=datetime(2024, 1, 3, tzinfo=UTC),
+        data_dir=tmp_path / "data",
+        get=get,
+        download=download,
     )
     basis = json.loads((tmp_path / "data" / "history" / "EUR_USD_basis.json").read_text())
     # y - d = 1.05 - 1.0 = +0.05 (convention: amount to ADD to bid to reach mid).
@@ -330,8 +335,11 @@ def test_download_history_raises_when_dukascopy_empty(tmp_path: Path) -> None:
 
     with pytest.raises(DataUnavailableError):
         download_history(
-            SYMBOL, days=1, now=datetime(2024, 1, 3, tzinfo=UTC),
-            data_dir=tmp_path / "data", download=download,
+            SYMBOL,
+            days=1,
+            now=datetime(2024, 1, 3, tzinfo=UTC),
+            data_dir=tmp_path / "data",
+            download=download,
         )
 
 
@@ -396,7 +404,12 @@ def test_seed_archive_uses_persisted_basis_for_dukascopy_only_bar(tmp_path: Path
 
     archive = CandleArchive(tmp_path / "candles")
     seed_archive(
-        [SYMBOL], archive, data_dir, min_days=45, now=now, get=get,
+        [SYMBOL],
+        archive,
+        data_dir,
+        min_days=45,
+        now=now,
+        get=get,
     )
 
     loaded = archive.load(SYMBOL, "15m")
@@ -481,7 +494,12 @@ def test_seed_archive_fetchs_yahoo_when_staging_without_basis(tmp_path: Path) ->
         return 200, json.dumps(body)
 
     seed_archive(
-        [SYMBOL], archive, data_dir, min_days=1, now=now, get=get,
+        [SYMBOL],
+        archive,
+        data_dir,
+        min_days=1,
+        now=now,
+        get=get,
     )
 
     loaded = archive.load(SYMBOL, "15m")

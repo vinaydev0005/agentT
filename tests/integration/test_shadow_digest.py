@@ -26,9 +26,7 @@ class NoData:
         raise AssertionError("the digest must not fetch candles")
 
 
-def signal(
-    at: datetime, *, mode: str = "shadow", strategy: str = "trend_pullback"
-) -> Signal:
+def signal(at: datetime, *, mode: str = "shadow", strategy: str = "trend_pullback") -> Signal:
     return Signal(
         timestamp=at,
         symbol="EUR_USD",

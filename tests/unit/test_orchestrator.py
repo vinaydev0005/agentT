@@ -38,9 +38,7 @@ def _bullish_candles() -> pd.DataFrame:
 def _make_env(candles: pd.DataFrame, max_gap_bars: int | None = 2) -> Deps:
     # "Now" after the last candle closes so all data is available and closed.
     now = (
-        candles.index[-1].to_pydatetime()
-        + timeframe_to_timedelta(TIMEFRAME)
-        + timedelta(minutes=5)
+        candles.index[-1].to_pydatetime() + timeframe_to_timedelta(TIMEFRAME) + timedelta(minutes=5)
     )
     clock = FakeClock(now)
     provider = ReplayProvider({(SYMBOL, TIMEFRAME): candles}, clock)

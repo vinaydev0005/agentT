@@ -145,9 +145,7 @@ def test_archive_rejects_dirty_frame_fail_closed(tmp_path: Path) -> None:
     The 15m AND the 1h file must both stay clean; maintain_higher_timeframe is not
     reached for a rejected frame.
     """
-    dirty = _frame15(
-        pd.DatetimeIndex(["2024-01-01 08:00", "2024-01-01 08:15"], tz="UTC")
-    ).copy()
+    dirty = _frame15(pd.DatetimeIndex(["2024-01-01 08:00", "2024-01-01 08:15"], tz="UTC")).copy()
     dirty.loc[dirty.index[1], "close"] = float("nan")  # NaN in OHLC -> rejected
 
     archive = CandleArchive(tmp_path / "candles")

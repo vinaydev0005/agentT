@@ -81,9 +81,7 @@ def test_a_long_signal_is_long_the_base_and_short_the_quote() -> None:
 
 def test_net_currency_exposure_blocks_a_fourth_eur_trade() -> None:
     rule = MaxCurrencyExposure(1.5)  # 1.5% of equity = three trades of 0.5%
-    three_longs = net_currency_exposure(
-        [make(symbol="EUR_USD", risk_pct=0.5) for _ in range(3)]
-    )
+    three_longs = net_currency_exposure([make(symbol="EUR_USD", risk_pct=0.5) for _ in range(3)])
     state = PortfolioState(net_currency_exposure=three_longs)
     assert three_longs["EUR"] == pytest.approx(1.5)
     assert three_longs["USD"] == pytest.approx(-1.5)
@@ -130,10 +128,14 @@ def test_cooldown_blocks_a_repeat_within_four_candles() -> None:
 
 def test_cooldown_without_a_previous_signal_passes() -> None:
     assert CooldownCandles(4).check(make(), PortfolioState()).approved
-    assert CooldownCandles(0).check(
-        make(timestamp=LAST + timedelta(minutes=1)),
-        PortfolioState(last_signal_at={("EUR_USD", "s"): LAST}),
-    ).approved
+    assert (
+        CooldownCandles(0)
+        .check(
+            make(timestamp=LAST + timedelta(minutes=1)),
+            PortfolioState(last_signal_at={("EUR_USD", "s"): LAST}),
+        )
+        .approved
+    )
 
 
 def test_cooldown_must_be_non_negative() -> None:

@@ -65,6 +65,7 @@ def iso_week_label(moment: datetime) -> str:
 
 # ---------------------------------------------------------------- marker ids
 
+
 @pytest.mark.parametrize(
     ("moment", "expected"),
     [
@@ -76,7 +77,7 @@ def iso_week_label(moment: datetime) -> str:
 )
 def test_daily_marker_id_fx_trading_day_rollover(moment: datetime, expected: str) -> None:
     assert LearningSchedule(None).daily_marker_id(moment) == expected
-    assert fx_trading_day(moment).isoformat() == expected[len(DAILY_PREFIX):]
+    assert fx_trading_day(moment).isoformat() == expected[len(DAILY_PREFIX) :]
 
 
 @pytest.mark.parametrize(
@@ -112,6 +113,7 @@ def test_weekly_marker_id_respects_custom_config() -> None:
 
 
 # ---------------------------------------------------------------- state machine
+
 
 def test_claimed_false_for_never_written_marker(tmp_path: Path) -> None:
     schedule = schedule_for(tmp_path)
@@ -202,6 +204,7 @@ def test_daily_and_weekly_markers_do_not_interfere(tmp_path: Path) -> None:
 
 # ---------------------------------------------------------------- log reader robustness
 
+
 def test_blank_lines_are_skipped(tmp_path: Path) -> None:
     path = tmp_path / "learning_log.jsonl"
     schedule = schedule_for(tmp_path)
@@ -256,6 +259,7 @@ def test_log_with_no_path_is_never_claimed() -> None:
 
 
 # ---------------------------------------------------------------- _log contract
+
 
 def test_completion_line_makes_run_id_claimed(tmp_path: Path) -> None:
     """The real ``learning/jobs.py::_log`` writes a completion line carrying
