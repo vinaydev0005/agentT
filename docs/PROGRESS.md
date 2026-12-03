@@ -2,24 +2,32 @@
 
 | Phase | Plan | Status |
 |-------|------|--------|
-| 0 Foundation | ports, events, orchestrator, selftest, CI | DONE |
-| 1 Data layer | FX calendar, history loaders, resampler, archive, validator, OANDA read-only provider, filters | DONE |
-| 2 Strategies | indicators, pips/sizing, `trend_pullback`, `ema_adx` | DONE (no demonstrated edge) |
-| 3 Backtester | replay engine, bid/ask fills, slippage, metrics, walk-forward windows | DONE |
-| 4 Live engine | outcome tracking, SQLite, Telegram alerts + commands, scheduler, heartbeat, hot reload | DONE (never run on a live feed here) |
-| Live data sources | Yahoo (no account), Twelve Data (free key), OANDA; pacing/budgets, cache, automatic fallback, assumed spread, `datacheck` and `analyze` | DONE (tested against fakes of each documented format; never called live from here) |
-| 5 Forward test | 4-8 weeks of shadow signals | YOUR TURN: needs real time (RUNBOOK steps 3-7) |
-| 6 Analytics + tuning | segment analytics with auto demote/block/restore, champion/challenger tuner with 7 gates, proposals + approval | DONE (tested on synthetic data and fakes) |
-| 7 ML filter | features, logistic model, purged walk-forward training with gates, registry, shadow -> proposal -> active, drift/health monitor | DONE (tested on synthetic data and fakes) |
-| 8 Crypto | ccxt/exchange provider | NOT STARTED |
-| 9 Paper/live execution | brokers | NOT STARTED on purpose: config refuses any mode except `signal_only` |
+| 1 Build hardening | pandas fix, dependency pins, `.env` loader, masked logging, the freshness gate | DONE |
+| 2 Data layer | the 17-pair universe, the provider chain, the 15m/1h archive, the seed and the merge, the Dukascopy downloader | DONE |
+| 3 Signals and risk | the `/live` command, the four dead risk limits, the sizing, the message format, the daily digest | DONE |
+| 4 Learning on the clock | the daily L1 cycle, the weekly L2/L3 cycle, the idempotency markers, the approval round-trip, the bounded run | DONE |
+| 5 Deployment | worker.yml, watchdog.yml, bootstrap.yml, the healthchecks.io heartbeat | DONE (never exercised on a real repo) |
+| 6 Docs | README, RUNBOOK, PROGRESS, PLAN, LEARNING | DONE |
 
 ## What has NOT been verified (honest list)
+
+* The GitHub Actions deployment has **not** been exercised on a real repo yet — the worker chain,
+  the watchdog repair, and the state handover across handovers all need a live push to confirm.
 * The Yahoo and Twelve Data adapters follow the documented/observed formats but were never run
   against the live services (no internet access to them here). Run `tradingagent datacheck` first.
 * No live OANDA/Telegram call was made; adapters are tested with fakes and a local HTTP server.
 * History parsers follow the documented formats but were tested only on synthetic samples.
 * Strategies, tuner and ML filter were exercised on synthetic random-walk data: that proves the
   machinery and the safeguards, not that any edge exists on real markets.
-* Windows task scripts are untested on real Windows.
+* Windows task scripts are untested on real Windows (the laptop path is optional; the agent runs on
+  GitHub Actions).
 * Normal-approximation statistics are guard rails, not proof.
+
+## Deferred roadmap (not started)
+
+* **Crypto:** not started. The config refuses any mode except `signal_only`.
+* **Order execution:** not started on purpose — the config refuses any mode except `signal_only`,
+  and nothing in this project ever places an order.
+
+Real test count: **607 tests pass** (`pytest tests -q`). `mypy --strict` passes, `ruff` line length
+is 100, `pytest` lives under `tests/`.
