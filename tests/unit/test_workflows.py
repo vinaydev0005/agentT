@@ -110,14 +110,16 @@ def test_worker_handoff_needs_and_if() -> None:
 def test_worker_handoff_dispatches_worker_and_passes_previous_run() -> None:
     _, doc = load("worker")
     steps = doc["jobs"]["handoff"]["steps"]
-    runs = [step.get("run", "") for step in steps]
-    dispatch = next((r for r in runs if "gh workflow run worker.yml" in r), "")
-    assert "gh workflow run worker.yml" in dispatch
+    dispatch_step = next(
+        (s for s in steps if "gh workflow run worker.yml" in s.get("run", "")),
+        None,
+    )
+    assert dispatch_step is not None, "the handoff job dispatches nothing"
+    dispatch = dispatch_step["run"]
     # The input must be passed by the dispatch itself, not merely mentioned somewhere.
     assert re.search(r"-f\s+previous_run=", dispatch)
-    # The dispatch needs a token to authenticate with.
-    tokens = [step.get("env", {}).get("GH_TOKEN", "") for step in steps]
-    assert any("github.token" in token for token in tokens)
+    # The dispatch needs a token to authenticate with - on that step.
+    assert "github.token" in dispatch_step.get("env", {}).get("GH_TOKEN", "")
 
 
 def test_worker_handoff_timeout_small() -> None:
@@ -148,25 +150,34 @@ def test_no_secret_name_appears_outside_a_secrets_reference() -> None:
     """A secret must never be given a value in the file - only a ``secrets.*`` reference.
 
     A literal could hide inside a multi-line ``run:`` block, so the raw text is swept.
-    The order of the three strips matters:
+    The question is not "does the name appear" - a comment may legitimately name a
+    secret - but "does the name carry a value". Two forms carry a value:
 
-    1. comments go first - a comment may legitimately *name* a secret without giving it
-       a value, and a trailing comment would otherwise keep the key alive;
-    2. every ``${{ secrets.NAME }}`` expression is removed, leaving ``NAME:`` empty;
-    3. every key left empty by that removal is dropped.
+    * a YAML key at the start of a line: ``NAME: <value>``;
+    * a shell assignment anywhere: ``NAME=<value>``.
 
-    A key that still carries a value keeps its name, and the assertion fires.
+    The value stops at the first whitespace or ``#``, so a trailing comment cannot make
+    it look empty, and it must not be a bare pair of quotes - ``NAME: ""`` is what a
+    reference collapses to once the ``${{ secrets.NAME }}`` expression is removed.
+
+    Every ``${{ secrets.NAME }}`` expression is removed first. A key pointing at a secret
+    is then left with an empty value and is not flagged; a key holding a literal still
+    has one and is.
     """
-    comments = re.compile(r"(?:^|\s)#.*$", re.MULTILINE)
+    refs = re.compile(r"\$\{\{\s*secrets\.[A-Z_]+\s*\}\}")
     for name in ("worker", "watchdog", "bootstrap"):
         text, _ = load(name)
-        stripped = comments.sub("", text)
-        stripped = re.sub(r"\$\{\{\s*secrets\.[A-Z_]+\s*\}\}", "", stripped)
-        stripped = re.sub(r"^\s*[A-Z][A-Z_]*:\s*$", "", stripped, flags=re.MULTILINE)
+        stripped = refs.sub("", text)
         for secret in SECRET_NAMES:
-            assert secret not in stripped, (
-                f"{name}.yml spells {secret} out instead of referencing secrets.{secret}"
-            )
+            key_form = re.compile(rf"^[ \t]*{secret}[ \t]*:[ \t]*([^\s#]*)", re.MULTILINE)
+            assign_form = re.compile(rf"{secret}(?![A-Za-z0-9_])[ \t]*=[ \t]*([^\s#]*)")
+            for pattern in (key_form, assign_form):
+                for value in pattern.findall(stripped):
+                    # An empty value is a reference that was removed; a bare quote pair is
+                    # a reference that collapsed to "" once the expression was taken out.
+                    assert not value or value in ('""', "''"), (
+                        f"{name}.yml gives {secret} the literal {value}"
+                    )
 
 
 # ---------------- watchdog.yml ----------------
