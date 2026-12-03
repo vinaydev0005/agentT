@@ -124,7 +124,7 @@ def build_strategies(
             should_build = True
         elif override_mode == "shadow":
             # Shadow never starts a strategy the config switched off.
-            should_build = cfg.enabled
+            should_build = cfg.enabled and cfg.mode != "off"
         elif override_mode is not None:
             raise ConfigError(
                 f"strategy {name!r} has an unknown mode {override_mode!r}: "

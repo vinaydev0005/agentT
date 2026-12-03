@@ -165,6 +165,15 @@ def test_shadow_override_does_not_start_a_config_disabled_strategy(tmp_path: Pat
     assert build_strategies(config, overrides) == []
 
 
+def test_shadow_override_does_not_start_a_strategy_the_config_switched_off(tmp_path: Path) -> None:
+    """mode: "off" is a switch-off as well, so a shadow override must not start it."""
+    cfg = make_config(tmp_path, enabled=True, strategy_mode="off")
+    config = load_config(cfg)
+    overrides = OverrideStore(tmp_path / "o.json")
+    overrides.demote_to_shadow("trend_pullback")
+    assert build_strategies(config, overrides) == []
+
+
 def test_kill_switch_file_pauses_a_live_setup(tmp_path: Path) -> None:
     setup, clock = build(tmp_path, make_config(tmp_path))
     (tmp_path / "db" / "KILL_SWITCH").touch()
