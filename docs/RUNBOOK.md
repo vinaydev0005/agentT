@@ -50,7 +50,8 @@ Required:
 
 Optional:
 * `TELEGRAM_ADMIN_CHAT_ID` — receives admin/learning messages
-* `TWELVEDATA_API_KEY` — free at twelvedata.com (gives Tier A real bid/ask when Yahoo is down)
+* `TWELVEDATA_API_KEY` — free at twelvedata.com (a mid-price fallback for when Yahoo is down; OANDA
+  is the source with real bid/ask)
 * `OANDA_API_KEY` — free practice account (real bid/ask)
 * `HEALTHCHECK_URL` — see Step 4.
 

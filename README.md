@@ -9,11 +9,11 @@ not: [docs/PROGRESS.md](docs/PROGRESS.md) · how to operate it: [docs/RUNBOOK.md
 
 ## Status
 
-Phases 0-4 (signal engine) and 6-7 (self-learning layer) are implemented and tested (607 tests, strict
-typing, lint clean). Phase 5 (forward test) needs real time and your accounts.
-**Phase 5 deployment** — the 24×7 GitHub Actions worker chain (`worker.yml`, `watchdog.yml`,
-`bootstrap.yml`) — has **not** been exercised on a real repo yet.
-Crypto (8) and order execution (9) are not built; the config refuses any mode except `signal_only`.
+All six phases of the [build plan](docs/PLAN.md) are implemented and tested — **607 tests pass**,
+with strict typing and a clean lint. The 24×7 GitHub Actions deployment (`worker.yml`,
+`watchdog.yml`, `bootstrap.yml`) has **not** been exercised on a real repo yet, and the forward
+test still needs real time and your own accounts. Crypto and order execution are not built — the
+config refuses any mode except `signal_only`.
 
 **Start here: [docs/RUNBOOK.md](docs/RUNBOOK.md)** (the zero-cost 24/7 GitHub Actions setup, plus an
 optional local/laptop path). How it learns: [docs/LEARNING.md](docs/LEARNING.md).
@@ -45,13 +45,9 @@ alert if the chain dies.
    self-dispatches every ~6 hours.
 6. Send `/status` in Telegram to confirm the agent is alive.
 
-Still want to iterate locally? [Install](#local-install) and run:
+Still want to iterate locally? [Install](#local-install) first, then run:
 
 ```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
-
 tradingagent selftest --config-dir config     # the bot checks itself (exit code 0 = healthy)
 tradingagent demo                             # whole pipeline on synthetic data
 tradingagent backtest --strategy trend_pullback --synthetic-days 60

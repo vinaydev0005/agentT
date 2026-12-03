@@ -6,7 +6,8 @@ code, risk limits, kill switch, or tests.
 ## 1. Measure (automatic, continuous)
 
 Every signal is tracked to TP/SL/expiry with realistic fills; results are stored in R multiples.
-Every validated candle is archived (with real bid/ask from the broker feed).
+Every validated candle is archived — with the broker feed's real bid/ask when the source has it
+(OANDA), and as mid prices otherwise (Yahoo, Twelve Data).
 
 ## 2. Analytics (L1, daily, automatic, bounded)
 
@@ -76,8 +77,9 @@ timeframes cannot drift.
   intermediate and is **not stored**).
 * Its price basis is aligned to Yahoo's mid with a **frozen** offset
   (`data/history/{SYM}_basis.json`) computed once at the bootstrap.
-* Mid-price sources have no bid/ask, so a **1.0-pip spread is assumed** on archive frames so the
-  backtest and the tuner see a realistic cost.
+* Mid-price sources have no bid/ask, so a **1.0-pip spread is assumed** when those frames are read
+  for a backtest or a tuner run, so the tuner sees a realistic cost. The invented quotes are never
+  written into the archive file itself.
 
 ## The approval gate
 
