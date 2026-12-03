@@ -36,3 +36,17 @@ def load_env(config_dir: Path) -> dict[str, str]:
 def mask_secrets(env: Mapping[str, str]) -> dict[str, str]:
     """Return copy with sensitive values masked for safe logging."""
     return {k: ("***" if k in _SENSITIVE_KEYS else v) for k, v in env.items()}
+
+
+def secret_values(env: Mapping[str, str]) -> list[str]:
+    """The values of the sensitive keys, so they can be redacted out of a log line.
+
+    Empty values are skipped: redacting "" would insert the mask between every character
+    of the message.
+    """
+    return [v for k, v in env.items() if k in _SENSITIVE_KEYS and v]
+
+
+def sensitive_names(env: Mapping[str, str]) -> list[str]:
+    """The names of the sensitive keys, so a log line cannot disclose which secrets exist."""
+    return [k for k in env if k in _SENSITIVE_KEYS]
