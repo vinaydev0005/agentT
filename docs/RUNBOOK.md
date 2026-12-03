@@ -96,7 +96,7 @@ The chain self-dispatches every ~6 hours. It never waits on a cron.
 
 Send `/status` in Telegram. You should see the agent's state. From Telegram you can also send
 `/report`, `/pause`, `/resume`, `/proposals`, `/approve <id>`, `/reject <id>`, `/live on
-<strategy>`.
+<strategy>` and `/live on <strategy> force`.
 
 ## How the chain works
 
@@ -171,10 +171,10 @@ seeder merges it into `data\candles\{SYM}_15m.csv` with priority Yahoo > Dukasco
 archive never shrinks. Check a few rows against a chart before trusting it (timestamps, decimals).
 
 ### Step 5. Turn on the real feed in SHADOW mode (5 minutes)
-Check `config\symbols.yaml` (`provider:` is your data source from Step 3). Edit `config\strategies.yaml`:
-for `trend_pullback` set `enabled: true` and keep `mode: shadow`. Shadow = signals are logged and
-measured, never sent. Test once: `tradingagent run --once` (prints "Processed due candles..."), then
-`tradingagent status`.
+Check `config\symbols.yaml` (`provider:` is your data source from Step 3). The shipped
+`config\strategies.yaml` already has both strategies `enabled: true` with `mode: shadow`, so no
+edit is needed unless you want to change it. Shadow = signals are logged and measured, never sent.
+Test once: `tradingagent run --once` (prints "Processed due candles..."), then `tradingagent status`.
 
 ### Step 6. Make it automatic
 On GitHub Actions it already is: the worker self-dispatches every ~6 hours and the watchdog repairs a
@@ -206,6 +206,11 @@ Switch `mode: live` in `config\strategies.yaml` only if, after at least 100 sign
 positive after costs, the drawdown is acceptable, and results are in the same ballpark as the
 backtest. Otherwise leave it in shadow; the learning layer will tell you what works. Or use
 `/live on <strategy>` from Telegram.
+
+**Rule:** if the learning layer demoted a strategy, `/live on <strategy>` is refused — the
+learning demotion wins over a promotion. Use `/live on <strategy> force` to override it explicitly;
+a plain `/live off` and `/live on` round trip only affects your own intent, never a learning
+demotion.
 
 ### Step 10. Maintenance
 * Back up the `data\` folder monthly (database, archive, models, overrides).

@@ -55,7 +55,7 @@ def test_status_shows_learning_state(handler_parts) -> None:
     overrides.set_model("meta", "v2", "shadow", 0.55)
     proposals.create("params", "s", {"params": {}}, [], "tune", NOW)
     text = handler.handle("status", [])
-    assert "Demoted strategies: trend_pullback" in text and "ema_adx/USD_JPY/*" in text
+    assert "Learning demotions: trend_pullback" in text and "ema_adx/USD_JPY/*" in text
     assert "meta@v2 (shadow)" in text and "Proposals waiting: 1" in text
 
 

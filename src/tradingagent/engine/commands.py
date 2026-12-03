@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from collections import Counter
+from collections.abc import Mapping
 from datetime import timedelta
 from pathlib import Path
 
@@ -12,6 +13,10 @@ from tradingagent.learning.overrides import OverrideStore
 from tradingagent.learning.proposals import PENDING, ProposalStore, approve, reject
 from tradingagent.ports import Clock, Store
 from tradingagent.risk.state import build_portfolio_state
+
+# Fewer resolved signals than this count as thin evidence; the flip still happens,
+# the record is just labelled.
+_THIN_EVIDENCE = 30
 
 HELP = (
     "Commands:\n"
@@ -22,7 +27,9 @@ HELP = (
     "/proposals - changes waiting for your decision\n"
     "/approve <id> - apply a proposal\n"
     "/reject <id> - discard a proposal\n"
-    "/live on|off <strategy> [force] - promote/demote a strategy (force: skip the shadow rule)"
+    "/live - show each strategy's mode + shadow record\n"
+    "/live on|off <strategy> [force] - promote/demote a strategy\n"
+    "(force: override a learning-layer demotion)"
 )
 
 
@@ -34,9 +41,11 @@ class CommandHandler:
         proposals: ProposalStore,
         kill_flag: Path,
         clock: Clock,
+        configured_modes: Mapping[str, str] | None = None,
     ) -> None:
         self._store, self._overrides, self._proposals = store, overrides, proposals
         self._flag, self._clock = kill_flag, clock
+        self._configured_modes = dict(configured_modes or {})
 
     def handle(self, command: str, args: list[str]) -> str:
         action = {
@@ -73,13 +82,15 @@ class CommandHandler:
         )
         model = self._overrides.model()
         model_text = f"{model['name']}@{model['version']} ({model['mode']})" if model else "none"
+        modes_map = self._overrides._load().get("modes", {})
+        modes = ", ".join(f"{k}={v}" for k, v in sorted(modes_map.items())) or "none"
         pending = len(self._proposals.items(PENDING))
         return (
             f"Signals paused: {'YES' if self._flag.exists() else 'no'}\n"
             f"Open signals: {state.open_signals}\n"
             f"Today: {state.realized_r_today:+.2f}R, loss streak {state.consecutive_losses}\n"
-            f"Demoted strategies: {demoted}\nBlocked segments: {blocked}\n"
-            f"ML filter: {model_text}\nProposals waiting: {pending}"
+            f"Learning demotions: {demoted}\nBlocked segments: {blocked}\n"
+            f"Modes: {modes}\nML filter: {model_text}\nProposals waiting: {pending}"
         )
 
     def _report(self, args: list[str]) -> str:
@@ -133,16 +144,64 @@ class CommandHandler:
         return f"Rejected {done.id}. Nothing was changed."
 
     def _live(self, args: list[str]) -> str:
+        if not args:
+            return self._live_list()
         if len(args) < 2 or args[0] not in ("on", "off"):
             raise ValueError("usage: /live on|off <strategy> [force]")
         action, strategy = args[0], args[1]
         force = len(args) > 2 and args[2] == "force"
         if action == "on":
-            if not force:
-                # Check if strategy has shadow track record (optional validation)
-                pass
-            self._overrides.promote_strategy(strategy, self._clock.now())
-            return f"Promoted {strategy} to LIVE. Next signal will be sent."
-        else:
-            self._overrides.demote_to_shadow(strategy, "manual via /live off", self._clock.now())
-            return f"Demoted {strategy} to SHADOW. Signals stored but not sent."
+            demoted = self._overrides.demoted()
+            if strategy in demoted and not force:
+                reason = demoted[strategy].get("reason", "unknown")
+                return (
+                    f"{strategy} is demoted by the learning layer ({reason}). "
+                    f"Use /live on {strategy} force to override."
+                )
+            self._overrides.promote_strategy(strategy, force=force)
+            return f"{strategy} is now LIVE.\nShadow record: {self._record(strategy)}"
+        if force:
+            raise ValueError("usage: /live on|off <strategy> [force]")
+        self._overrides.demote_to_shadow(strategy)
+        return f"Demoted {strategy} to SHADOW. Signals stored but not sent."
+
+    def _live_list(self) -> str:
+        names = self._strategy_names()
+        if not names:
+            return "No strategies configured."
+        lines = []
+        for name in names:
+            configured = self._configured_modes.get(name, "shadow")
+            mode = self._overrides.effective_mode(name, configured)
+            lines.append(f"{name}: {mode} — {self._record(name)}")
+        return "\n".join(lines)
+
+    def _strategy_names(self) -> list[str]:
+        if self._configured_modes:
+            return list(self._configured_modes)
+        names = {s.strategy for s in self._store.all_signals()}
+        names.update(self._overrides._load().get("modes", {}).keys())
+        names.update(self._overrides.demoted().keys())
+        return sorted(names)
+
+    def _record(self, name: str) -> str:
+        signals = {s.id: s.strategy for s in self._store.all_signals()}
+        outcomes = [o for o in self._store.get_outcomes() if signals.get(o.signal_id) == name]
+        if not outcomes:
+            return "no signals yet"
+        m = summarize(outcomes)
+        days = 0
+        if len(outcomes) >= 2:
+            first = min(o.resolved_at for o in outcomes)
+            last = max(o.resolved_at for o in outcomes)
+            days = (last - first).days
+        record = (
+            f"{m.trades} signals, win rate {m.win_rate:.0%}, "
+            f"avg {m.avg_r:+.2f}R, total {m.total_r:+.1f}R"
+        )
+        if days > 0:
+            record = f"{record} over {days} days"
+        record = f"{record}."
+        if m.trades < _THIN_EVIDENCE:
+            record = f"{record[:-1]} — thin evidence."
+        return record

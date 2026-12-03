@@ -51,11 +51,10 @@ def test_effective_mode_only_lowers_live(tmp_path: Path) -> None:
     store = OverrideStore(tmp_path / "o.json")
     store.demote("s", "bad", NOW)
     assert store.effective_mode("s", "live") == "shadow"
-    assert (
-        store.effective_mode("s", "shadow") == "shadow"
-        and store.effective_mode("s", "off") == "off"
-    )
+    assert store.effective_mode("s", "shadow") == "shadow"
     assert store.effective_mode("other", "live") == "live"
+    # A demotion beats whatever configured mode is supplied (spec §6.2 precedence).
+    assert store.effective_mode("s", "off") == "shadow"
     store.restore_strategy("s")
     assert store.effective_mode("s", "live") == "live"
 

@@ -1,7 +1,8 @@
-# Real strategies arrive in Week 2; trend_pullback stays off until it is implemented and tested.
+# Both strategies ship enabled, in shadow: signals are logged and measured, never sent,
+# until the operator runs `/live on <strategy>`. Shadow is the pre-forward-test state.
 trend_pullback:
-  enabled: false
-  mode: "off"                 # off | shadow | live  (new strategies start in shadow)
+  enabled: true
+  mode: "shadow"              # off | shadow | live  (shadow = logged, never sent)
   version: "1.0.0"
   sessions: ["london", "london_ny_overlap"]
   params:
@@ -14,8 +15,8 @@ trend_pullback:
     tp_atr_mult: 3.0
     max_spread_pips: 1.5
 ema_adx:
-  enabled: false
-  mode: "off"
+  enabled: true
+  mode: "shadow"              # off | shadow | live  (shadow = logged, never sent)
   version: "1.0.0"
   sessions: []
   params:

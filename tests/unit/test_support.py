@@ -113,7 +113,11 @@ def test_replay_provider_end_parameter(candles: pd.DataFrame) -> None:
 def test_real_config_loads() -> None:
     config = load_config(CONFIG_DIR)
     assert config.settings.mode.value == "signal_only"
-    assert config.strategies["trend_pullback"].mode == "off"
+    # D1: both strategies ship enabled, in shadow.
+    tp = config.strategies["trend_pullback"]
+    assert tp.enabled and tp.mode == "shadow"
+    ea = config.strategies["ema_adx"]
+    assert ea.enabled and ea.mode == "shadow"
 
 
 def _write_config(directory: Path, **overrides: str) -> None:

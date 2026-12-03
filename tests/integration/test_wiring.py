@@ -11,7 +11,8 @@ from tradingagent.config.loader import load_config
 from tradingagent.domain.errors import ConfigError
 from tradingagent.engine.scheduler import run_once
 from tradingagent.filters.fx_filters import HolidayFilter, NewsFilter, RolloverFilter
-from tradingagent.wiring import build_live
+from tradingagent.learning.overrides import OverrideStore
+from tradingagent.wiring import build_live, build_strategies
 
 REAL_CONFIG = Path(__file__).resolve().parents[2] / "config"
 
@@ -129,8 +130,39 @@ def test_a_live_pass_runs_and_persists_events(tmp_path: Path) -> None:
 
 
 def test_cli_run_refuses_to_start_until_a_strategy_is_enabled(tmp_path: Path, capsys) -> None:
-    assert cli.main(["run", "--once", "--db", str(tmp_path / "x.db")]) == 2
+    cfg = make_config(tmp_path, enabled=False)
+    assert (
+        cli.main(["run", "--once", "--config-dir", str(cfg), "--db", str(tmp_path / "x.db")]) == 2
+    )
     assert "no strategy is enabled" in capsys.readouterr().out
+
+
+def test_shipped_config_has_both_strategies_enabled_in_shadow() -> None:
+    """D1: the shipped config loads and both strategies are enabled, in shadow."""
+    config = load_config(REAL_CONFIG)
+    active = build_strategies(config)
+    assert {s.strategy.name for s in active} == {"trend_pullback", "ema_adx"}
+    assert all(s.mode == "shadow" for s in active)
+
+
+def test_live_override_enables_a_config_disabled_strategy(tmp_path: Path) -> None:
+    """A /live "live" override flips a strategy on even when config disabled it."""
+    cfg = make_config(tmp_path, enabled=False, strategy_mode="shadow")
+    config = load_config(cfg)
+    overrides = OverrideStore(tmp_path / "o.json")
+    overrides.promote_strategy("trend_pullback")
+    active = build_strategies(config, overrides)
+    assert [a.strategy.name for a in active] == ["trend_pullback"]
+    assert active[0].mode == "live"
+
+
+def test_shadow_override_does_not_start_a_config_disabled_strategy(tmp_path: Path) -> None:
+    """A "shadow" override never starts a config-off strategy; it only lowers a running one."""
+    cfg = make_config(tmp_path, enabled=False, strategy_mode="shadow")
+    config = load_config(cfg)
+    overrides = OverrideStore(tmp_path / "o.json")
+    overrides.demote_to_shadow("trend_pullback")
+    assert build_strategies(config, overrides) == []
 
 
 def test_kill_switch_file_pauses_a_live_setup(tmp_path: Path) -> None:

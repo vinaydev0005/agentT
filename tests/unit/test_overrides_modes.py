@@ -10,51 +10,56 @@ from tradingagent.learning.overrides import OverrideStore
 
 
 def test_promote_strategy():
-    """promote_strategy sets mode to live and clears demotion."""
+    """promote_strategy sets mode to live without clearing a learning demotion."""
     with tempfile.TemporaryDirectory() as d:
         store = OverrideStore(Path(d) / "overrides.json")
-        now = datetime.now(UTC)
-        store.promote_strategy("trend_pullback", now)
+        store.promote_strategy("trend_pullback")
         assert store.get_mode_override("trend_pullback") == "live"
-        # Demoted should be cleared
-        assert "trend_pullback" not in store.demoted()
+        # A plain promotion does NOT clear a learning demotion.
+        assert store.effective_mode("trend_pullback", "live") == "live"
 
 
-def test_promote_strategy_clears_demotion():
-    """Promoting a previously demoted strategy clears the demotion."""
+def test_promote_strategy_does_not_clear_demotion():
+    """A plain promotion leaves a learning demotion in place (demotion still wins)."""
+    with tempfile.TemporaryDirectory() as d:
+        store = OverrideStore(Path(d) / "overrides.json")
+        store.demote("trend_pullback", "bad performance", datetime.now(UTC))
+        assert store.effective_mode("trend_pullback", "live") == "shadow"
+        # Plain promotion does not clear the demotion.
+        store.promote_strategy("trend_pullback")
+        assert store.get_mode_override("trend_pullback") == "live"
+        assert store.effective_mode("trend_pullback", "live") == "shadow"
+        assert "trend_pullback" in store.demoted()
+
+
+def test_promote_strategy_force_clears_demotion():
+    """promote_strategy(force=True) clears the learning demotion."""
     with tempfile.TemporaryDirectory() as d:
         store = OverrideStore(Path(d) / "overrides.json")
         now = datetime.now(UTC)
-        # First demote
         store.demote("trend_pullback", "bad performance", now)
-        assert store.effective_mode("trend_pullback", "live") == "shadow"
-        # Then promote
-        store.promote_strategy("trend_pullback", now)
+        store.promote_strategy("trend_pullback", force=True)
         assert store.get_mode_override("trend_pullback") == "live"
         assert store.effective_mode("trend_pullback", "live") == "live"
         assert "trend_pullback" not in store.demoted()
 
 
 def test_demote_to_shadow():
-    """demote_to_shadow sets mode to shadow and records demotion."""
+    """demote_to_shadow sets mode to shadow and does not write the demoted map."""
     with tempfile.TemporaryDirectory() as d:
         store = OverrideStore(Path(d) / "overrides.json")
-        now = datetime.now(UTC)
-        store.demote_to_shadow("ema_adx", "manual via /live off", now)
+        store.demote_to_shadow("ema_adx")
         assert store.get_mode_override("ema_adx") == "shadow"
-        demoted = store.demoted()
-        assert "ema_adx" in demoted
-        assert demoted["ema_adx"]["reason"] == "manual via /live off"
+        assert "ema_adx" not in store.demoted()
 
 
 def test_demote_to_shadow_overrides_promote():
     """Demoting after promoting sets mode back to shadow."""
     with tempfile.TemporaryDirectory() as d:
         store = OverrideStore(Path(d) / "overrides.json")
-        now = datetime.now(UTC)
-        store.promote_strategy("trend_pullback", now)
+        store.promote_strategy("trend_pullback")
         assert store.get_mode_override("trend_pullback") == "live"
-        store.demote_to_shadow("trend_pullback", "user request", now)
+        store.demote_to_shadow("trend_pullback")
         assert store.get_mode_override("trend_pullback") == "shadow"
 
 
@@ -70,8 +75,7 @@ def test_modes_persist_across_reload():
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "overrides.json"
         store = OverrideStore(path)
-        now = datetime.now(UTC)
-        store.promote_strategy("trend_pullback", now)
+        store.promote_strategy("trend_pullback")
         v1 = store.version
 
         # New instance loads from file
@@ -80,8 +84,8 @@ def test_modes_persist_across_reload():
         assert store2.get_mode_override("trend_pullback") == "live"
 
 
-def test_effective_mode_respects_override():
-    """effective_mode returns override mode when set, else demotion logic."""
+def test_effective_mode_demotion_beats_live_override():
+    """effective_mode lets a learning demotion beat an explicit "live" override."""
     with tempfile.TemporaryDirectory() as d:
         store = OverrideStore(Path(d) / "overrides.json")
         now = datetime.now(UTC)
@@ -91,19 +95,23 @@ def test_effective_mode_respects_override():
         store.demote("strat", "test", now)
         assert store.effective_mode("strat", "live") == "shadow"
 
-        # With override=live: effective_mode returns live even if demoted
-        store.promote_strategy("strat", now)
+        # A "live" override does NOT beat a demotion: demotion wins.
+        store.promote_strategy("strat")
+        assert store.effective_mode("strat", "live") == "shadow"
+
+        # A force promotion clears the demotion, then the override applies.
+        store.promote_strategy("strat", force=True)
         assert store.effective_mode("strat", "live") == "live"
 
-        # Override=shadow: effective_mode returns shadow
-        store.demote_to_shadow("strat", "test2", now)
+        # Override=shadow: effective_mode returns shadow.
+        store.demote_to_shadow("strat")
         assert store.effective_mode("strat", "live") == "shadow"
 
     # Test with configured=off
     with tempfile.TemporaryDirectory() as d:
         store = OverrideStore(Path(d) / "overrides.json")
         now = datetime.now(UTC)
-        store.promote_strategy("strat", now)
+        store.promote_strategy("strat")
         assert store.effective_mode("strat", "off") == "live"  # override wins
 
 
@@ -111,9 +119,8 @@ def test_multiple_strategies_independent():
     """Each strategy has its own independent mode override."""
     with tempfile.TemporaryDirectory() as d:
         store = OverrideStore(Path(d) / "overrides.json")
-        now = datetime.now(UTC)
-        store.promote_strategy("trend_pullback", now)
-        store.demote_to_shadow("ema_adx", "test", now)
+        store.promote_strategy("trend_pullback")
+        store.demote_to_shadow("ema_adx")
 
         assert store.get_mode_override("trend_pullback") == "live"
         assert store.get_mode_override("ema_adx") == "shadow"
@@ -124,11 +131,10 @@ def test_version_increments_on_mode_changes():
     """Version increments on promote/demote operations."""
     with tempfile.TemporaryDirectory() as d:
         store = OverrideStore(Path(d) / "overrides.json")
-        now = datetime.now(UTC)
-
         v0 = store.version
-        store.promote_strategy("strat", now)
+
+        store.promote_strategy("strat")
         assert store.version == v0 + 1
 
-        store.demote_to_shadow("strat", "reason", now)
+        store.demote_to_shadow("strat")
         assert store.version == v0 + 2

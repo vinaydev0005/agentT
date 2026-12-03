@@ -355,7 +355,12 @@ def _control(args: argparse.Namespace, command: str, extra: list[str]) -> int:
 
     ctx = _learning_setup(args)
     handler = CommandHandler(
-        ctx.store, ctx.overrides, ctx.proposals, Path(args.db).parent / "KILL_SWITCH", SystemClock()
+        ctx.store,
+        ctx.overrides,
+        ctx.proposals,
+        Path(args.db).parent / "KILL_SWITCH",
+        SystemClock(),
+        configured_modes={name: cfg.mode for name, cfg in ctx.config.strategies.items()},
     )
     print(handler.handle(command, extra))
     return 0

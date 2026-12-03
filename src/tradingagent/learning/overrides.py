@@ -13,7 +13,7 @@ import os
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 _EMPTY: dict[str, Any] = {
     "version": 0,
@@ -80,14 +80,14 @@ class OverrideStore:
         return dict(self._load()["demoted"])
 
     def effective_mode(self, strategy: str, configured: str) -> str:
-        # Check explicit mode override first (from /live command)
-        override = self.get_mode_override(strategy)
-        if override is not None:
-            return override
-        # Fall back to demotion logic
-        if configured == "live" and strategy in self._load()["demoted"]:
-            return "shadow"
-        return configured
+        # Precedence: operator override first, then configured mode; a learning
+        # demotion can only lower it to shadow. A "live" override does not beat a
+        # demotion.
+        data = self._load()
+        mode: str = cast(str, data["modes"].get(strategy, configured))
+        if strategy in data["demoted"]:
+            mode = "shadow"
+        return mode
 
     # ---- blocked segments (strategy x symbol x session -> shadow) ----
     @staticmethod
@@ -181,18 +181,26 @@ class OverrideStore:
         return dict(model) if model else None
 
     # ---- explicit strategy mode overrides (from /live command) ----
-    def promote_strategy(self, strategy: str, at: datetime) -> None:
-        """Promote strategy to LIVE mode (bypasses demotion)."""
+    def promote_strategy(self, strategy: str, force: bool = False) -> None:
+        """Promote strategy to LIVE mode (operator intent).
+
+        Sets the operator's mode channel. It does **not** clear a learning-layer
+        demotion; only an explicit `force` promotion overrides the learning layer.
+        """
         data = self._edit()
         data["modes"][strategy] = "live"
-        data["demoted"].pop(strategy, None)  # clear demotion if exists
+        if force:
+            data["demoted"].pop(strategy, None)
         self._save(data)
 
-    def demote_to_shadow(self, strategy: str, reason: str, at: datetime) -> None:
-        """Demote strategy to SHADOW mode."""
+    def demote_to_shadow(self, strategy: str) -> None:
+        """Demote strategy to SHADOW mode (operator intent only).
+
+        Writes the operator's mode channel; never touches the learning layer's
+        `demoted` map.
+        """
         data = self._edit()
         data["modes"][strategy] = "shadow"
-        data["demoted"][strategy] = {"reason": reason, "at": at.isoformat()}
         self._save(data)
 
     def get_mode_override(self, strategy: str) -> str | None:

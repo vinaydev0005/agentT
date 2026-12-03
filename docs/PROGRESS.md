@@ -29,5 +29,5 @@
 * **Order execution:** not started on purpose — the config refuses any mode except `signal_only`,
   and nothing in this project ever places an order.
 
-Real test count: **607 tests pass** (`pytest tests -q`). `mypy --strict` passes, `ruff` line length
+Real test count: **620 tests pass** (`pytest tests -q`). `mypy --strict` passes, `ruff` line length
 is 100, `pytest` lives under `tests/`.

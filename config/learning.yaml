@@ -1,4 +1,5 @@
-# Learning layer (Phase 6-7). Runs weekly via `tradingagent learn`; everything that could change live
+# Learning layer: L1 runs DAILY (demote/block/restore only, auto-applied); L2/L3 run WEEKLY and only
+# propose (parameter / model-activation changes need your /approve). Everything that could change live
 # behaviour beyond a demotion needs your approval (/approve <id> in Telegram or `tradingagent approve`).
 enabled: true
 auto_apply_restrictions: true       # automatically move significantly losing strategies/segments to shadow

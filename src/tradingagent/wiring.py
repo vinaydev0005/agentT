@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 from tradingagent.adapters.clock import SystemClock
 from tradingagent.adapters.config.env_loader import load_env
@@ -110,25 +110,35 @@ def build_strategies(
 ) -> list[ActiveStrategy]:
     """Strategies from config; parameters approved by the learning layer take precedence.
 
-    Mode can be overridden by /live command (stored in OverrideStore.modes).
+    Mode can be overridden by /live command (stored in OverrideStore.modes). A
+    /live "live" override enables a strategy even when the config switched it off;
+    a "shadow" override never starts a config-off strategy, it only lowers a running
+    one. The effective mode runs through OverrideStore.effective_mode so a
+    learning-layer demotion lowers it from the start.
     """
     active: list[ActiveStrategy] = []
     for name, cfg in config.strategies.items():
-        if not cfg.enabled or cfg.mode == "off":
+        override_mode = overrides.get_mode_override(name) if overrides else None
+        if override_mode == "live":
+            # A /live on flips the strategy on even if the config switched it off.
+            should_build = True
+        elif override_mode == "shadow":
+            # Shadow never starts a strategy the config switched off.
+            should_build = cfg.enabled
+        elif override_mode is not None:
+            raise ConfigError(
+                f"strategy {name!r} has an unknown mode {override_mode!r}: "
+                "expected 'live' or 'shadow'"
+            )
+        else:
+            should_build = cfg.enabled and cfg.mode != "off"
+        if not should_build:
             continue
-        # Config mode is starting point; override can change it
-        mode: Literal["live", "shadow"] = "live" if cfg.mode == "live" else "shadow"
+        mode: Literal["live", "shadow"]
         if overrides is not None:
-            override_mode = overrides.get_mode_override(name)
-            if override_mode == "live":
-                mode = "live"
-            elif override_mode == "shadow":
-                mode = "shadow"
-            elif override_mode is not None:
-                raise ConfigError(
-                    f"strategy {name!r} has an unknown mode {override_mode!r}: "
-                    "expected 'live' or 'shadow'"
-                )
+            mode = cast("Literal['live', 'shadow']", overrides.effective_mode(name, cfg.mode))
+        else:
+            mode = "live" if cfg.mode == "live" else "shadow"
         params = {**cfg.params, **(overrides.get_params(name) if overrides else {})}
         try:
             strategy = create_strategy(name, version=cfg.version, sessions=cfg.sessions, **params)
@@ -319,7 +329,14 @@ def build_live(
         registry=registry,
     )
 
-    handler = CommandHandler(deps.store, overrides, proposals, kill_flag, clock)
+    handler = CommandHandler(
+        deps.store,
+        overrides,
+        proposals,
+        kill_flag,
+        clock,
+        configured_modes={name: cfg.mode for name, cfg in config.strategies.items()},
+    )
     token, chat = env.get("TELEGRAM_BOT_TOKEN", ""), env.get("TELEGRAM_CHAT_ID", "")
     listener = (
         TelegramCommands(

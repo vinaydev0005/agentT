@@ -21,7 +21,8 @@ demote, block and restore — its fixes are "mildest first".
 * Mildest fix first: block the bad pair/session; demote the whole strategy only if nothing healthy
   remains. "Demote/block" means shadow: still measured, never deleted.
 * Restoration: judged only on signals produced AFTER the restriction; restored when significantly
-  positive.
+  positive. A demoted strategy stays in shadow until the learning layer restores it, or until the
+  operator explicitly overrides it with `/live on <strategy> force`.
 
 ## 3. Parameter tuning (L2, weekly, proposes — your approval required)
 

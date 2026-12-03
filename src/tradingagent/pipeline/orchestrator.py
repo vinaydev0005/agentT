@@ -105,16 +105,10 @@ class Deps:
 def _effective_mode(
     d: Deps, active: ActiveStrategy, symbol: str, sessions: frozenset[str] | None
 ) -> str:
-    """Configured mode, adjusted by /live overrides, then lowered by demotions/blocked segments."""
+    """Override-resolved mode (demotions lower it), then blocked segments lower it further."""
     mode: str = active.mode
     if d.overrides is not None:
-        # 1. Check explicit mode override (from /live command)
-        override = d.overrides.get_mode_override(active.strategy.name)
-        if override is not None:
-            mode = override
-        else:
-            # 2. Fall back to demotion logic
-            mode = d.overrides.effective_mode(active.strategy.name, mode)
+        mode = d.overrides.effective_mode(active.strategy.name, mode)
         if mode == "live" and d.overrides.is_blocked(active.strategy.name, symbol, sessions):
             mode = "shadow"
     return mode

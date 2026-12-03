@@ -1,3 +1,3 @@
-mode: signal_only        # signal_only | paper | live_manual | live_auto
+mode: signal_only        # PERMANENT: signal_only. paper/live_manual/live_auto are refused by build_live (order execution is not built).
 timezone: UTC
 selftest_on_start: true

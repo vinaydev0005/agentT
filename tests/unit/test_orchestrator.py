@@ -1,6 +1,8 @@
 """Unit tests for the orchestrator pipeline: stale-data gate tolerance."""
 
+import tempfile
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -11,6 +13,7 @@ from tradingagent.adapters.notify.console import RecordingNotifier
 from tradingagent.adapters.storage.memory_store import InMemoryStore
 from tradingagent.domain.events import CandleClosed
 from tradingagent.guards.kill_switch import KillSwitch
+from tradingagent.learning.overrides import OverrideStore
 from tradingagent.pipeline.orchestrator import ActiveStrategy, Deps, on_candle_closed
 from tradingagent.risk.chain import RiskChain
 from tradingagent.risk.rules import MinRiskReward
@@ -136,3 +139,43 @@ def test_a_small_account_is_sized_to_the_broker_minimum_and_reports_the_real_ris
     assert signal.risk_pct > deps.risk_per_trade_pct  # truth, not the requested budget
     assert deps.store.all_signals()[0].units == 1000
     assert deps.store.all_signals()[0].risk_pct == pytest.approx(6.0)
+
+
+def test_learning_demotion_beats_a_live_override() -> None:
+    """A strategy in mode=live that the learning layer demoted produces no live alert.
+
+    The demotion (learning layer channel) wins over the explicit live override:
+    the signal is stored with mode shadow and never notified.
+    """
+    candles = _bullish_candles()
+    now = (
+        candles.index[-1].to_pydatetime() + timeframe_to_timedelta(TIMEFRAME) + timedelta(minutes=5)
+    )
+    clock = FakeClock(now)
+    provider = ReplayProvider({(SYMBOL, TIMEFRAME): candles}, clock)
+    store = InMemoryStore()
+    notifier = RecordingNotifier()
+    overrides = OverrideStore(Path(tempfile.mkdtemp()) / "overrides.json")
+    overrides.demote("dummy_bullish", "bad performance", now)
+    deps = Deps(
+        data=provider,
+        clock=clock,
+        store=store,
+        notify=notifier,
+        strategies=[ActiveStrategy(create_strategy("dummy_bullish"), mode="live")],
+        risk=RiskChain([MinRiskReward(1.5)]),
+        kill_switch=KillSwitch(),
+        overrides=overrides,
+        max_gap_bars=2,
+        account_equity=100000.0,
+        account_currency="USD",
+        risk_per_trade_pct=0.5,
+    )
+    event_at = candles.index[-1].to_pydatetime() + timeframe_to_timedelta(TIMEFRAME)
+    event = CandleClosed(at=event_at, symbol=SYMBOL, timeframe=TIMEFRAME)
+    signals = on_candle_closed(event, deps)
+    # A signal is still generated and stored, but as shadow (never live, never alerted).
+    assert len(signals) == 1 and signals[0].mode == "shadow"
+    stored = deps.store.all_signals()
+    assert stored and stored[0].mode == "shadow"
+    assert notifier.messages == []
