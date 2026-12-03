@@ -25,7 +25,7 @@ jobs:
             exit 0
           fi
           CUTOFF="$(date -u -d '30 minutes ago' +%Y-%m-%dT%H:%M:%SZ)"
-          LIVE=$(jq '[.workflow_runs[] | select(.status == "in_progress")] | length' "$RUNS")
+          LIVE=$(jq '[.workflow_runs[] | select(.status == "in_progress" or .status == "queued")] | length' "$RUNS")
           RECENT=$(jq --arg cutoff "$CUTOFF" \
             '[.workflow_runs[] | select(.status == "completed" and .updated_at > $cutoff)] | length' "$RUNS")
           echo "live=$LIVE recent=$RECENT"

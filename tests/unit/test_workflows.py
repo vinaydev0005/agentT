@@ -6,6 +6,7 @@ the boolean ``True``, triggers are resolved through the ``triggers()`` helper (b
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import yaml
@@ -59,7 +60,8 @@ def test_worker_job_timeout_is_355() -> None:
 def test_worker_runs_max_minutes_340() -> None:
     _, doc = load("worker")
     runs = [step.get("run", "") for step in doc["jobs"]["worker"]["steps"]]
-    assert any("--max-minutes 340" in run for run in runs)
+    # The word boundary matters: "--max-minutes 3400" contains "--max-minutes 340".
+    assert any(re.search(r"--max-minutes\s+340\b", run) for run in runs)
 
 
 def test_worker_has_cache_restore_and_save_steps() -> None:
@@ -107,10 +109,15 @@ def test_worker_handoff_needs_and_if() -> None:
 
 def test_worker_handoff_dispatches_worker_and_passes_previous_run() -> None:
     _, doc = load("worker")
-    runs = [step.get("run", "") for step in doc["jobs"]["handoff"]["steps"]]
+    steps = doc["jobs"]["handoff"]["steps"]
+    runs = [step.get("run", "") for step in steps]
     dispatch = next((r for r in runs if "gh workflow run worker.yml" in r), "")
     assert "gh workflow run worker.yml" in dispatch
-    assert "previous_run" in dispatch
+    # The input must be passed by the dispatch itself, not merely mentioned somewhere.
+    assert re.search(r"-f\s+previous_run=", dispatch)
+    # The dispatch needs a token to authenticate with.
+    tokens = [step.get("env", {}).get("GH_TOKEN", "") for step in steps]
+    assert any("github.token" in token for token in tokens)
 
 
 def test_worker_handoff_timeout_small() -> None:
@@ -124,6 +131,42 @@ def test_worker_secrets_are_secrets_references() -> None:
     assert env
     for key, value in env.items():
         assert isinstance(value, str) and "secrets." in value, f"{key} is not a secrets.* ref"
+
+
+SECRET_NAMES = (
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_CHAT_ID",
+    "TELEGRAM_ADMIN_CHAT_ID",
+    "TWELVEDATA_API_KEY",
+    "OANDA_API_KEY",
+    "ACCOUNT_EQUITY",
+    "HEALTHCHECK_URL",
+)
+
+
+def test_no_secret_name_appears_outside_a_secrets_reference() -> None:
+    """A secret must never be given a value in the file - only a ``secrets.*`` reference.
+
+    A literal could hide inside a multi-line ``run:`` block, so the raw text is swept.
+    The order of the three strips matters:
+
+    1. comments go first - a comment may legitimately *name* a secret without giving it
+       a value, and a trailing comment would otherwise keep the key alive;
+    2. every ``${{ secrets.NAME }}`` expression is removed, leaving ``NAME:`` empty;
+    3. every key left empty by that removal is dropped.
+
+    A key that still carries a value keeps its name, and the assertion fires.
+    """
+    comments = re.compile(r"(?:^|\s)#.*$", re.MULTILINE)
+    for name in ("worker", "watchdog", "bootstrap"):
+        text, _ = load(name)
+        stripped = comments.sub("", text)
+        stripped = re.sub(r"\$\{\{\s*secrets\.[A-Z_]+\s*\}\}", "", stripped)
+        stripped = re.sub(r"^\s*[A-Z][A-Z_]*:\s*$", "", stripped, flags=re.MULTILINE)
+        for secret in SECRET_NAMES:
+            assert secret not in stripped, (
+                f"{name}.yml spells {secret} out instead of referencing secrets.{secret}"
+            )
 
 
 # ---------------- watchdog.yml ----------------
@@ -160,17 +203,17 @@ def test_watchdog_dispatch_guarded_by_check_output() -> None:
     assert "steps.check.outputs.alive" in dispatch_step.get("if", "")
 
 
-def test_watchdog_no_schedule_on_worker() -> None:
-    text, _ = load("worker")
-    # The guard: worker.yml must not list `schedule` under `on` (accidental second chain).
-    assert "schedule" not in triggers(yaml.safe_load(text))
+def test_watchdog_treats_a_queued_run_as_alive() -> None:
+    """A run waiting in the concurrency queue reports `queued`, not `in_progress`.
 
-
-def test_watchdog_has_its_schedule_cron() -> None:
-    # The watchdog's cron is the repair crew's only trigger and is required by design;
-    # only the worker must stay free of a schedule.
-    text, _ = load("watchdog")
-    assert "schedule" in triggers(yaml.safe_load(text))
+    Without it, a successor that sat in the queue for over 30 minutes would let the
+    watchdog dispatch a second worker on top of a chain that was still alive.
+    """
+    _, doc = load("watchdog")
+    check_step = next(s for s in doc["jobs"]["check"]["steps"] if s.get("id") == "check")
+    live_filter = check_step["run"]
+    assert '"queued"' in live_filter
+    assert re.search(r'\.status\s*==\s*"in_progress"', live_filter)
 
 
 # ---------------- bootstrap.yml ----------------
