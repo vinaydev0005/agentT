@@ -29,5 +29,19 @@
 * **Order execution:** not started on purpose — the config refuses any mode except `signal_only`,
   and nothing in this project ever places an order.
 
-Real test count: **620 tests pass** (`pytest tests -q`). `mypy --strict` passes, `ruff` line length
+Real test count: **626 tests pass** (`pytest tests -q`). `mypy --strict` passes, `ruff` line length
 is 100, `pytest` lives under `tests/`.
+
+## Security review — the four findings and their dispositions
+
+A security review raised four items during the final whole-branch review. **No code was changed
+for any of them**: in the shipped configuration the paths in question are unreachable or behave as
+intended, so each is disposed of as "does not apply". The owner may overrule any disposition — the
+reasoning is written down here so that overrule is possible.
+
+| Finding | Disposition | Evidence |
+|---------|-------------|----------|
+| `engine/commands.py` `_live` | NOT APPLICABLE | The command only writes the operator's mode intent into `overrides.json` (`promote_strategy` / `demote_to_shadow` → one `json.dump`). There is no order path in it: the agent is signal-only, and `build_live` refuses every mode except `signal_only`. The authorization gate that guards it is `adapters/notify/telegram_commands.py:81-83` — a message whose chat id is not the configured `TELEGRAM_CHAT_ID`, or that is older than the maximum age, is ignored. |
+| `wiring.py` `build_live` | NOT APPLICABLE | `build_live` raises `ConfigError` for any `settings.mode` other than `signal_only`, so it cannot build a trading setup. |
+| `risk/rules.py` `MaxCurrencyExposure` | FALSE POSITIVE | Exposure is **risk**, not notional: `currency_exposure()` (in `risk/state.py`) adds `signal.risk_pct` to the base currency and takes it off the quote currency. A notional cap would block every trade (the notional is roughly a thousand times the equity), and positions in opposite directions on one currency net out, so only the really exposed currency counts. |
+| `risk/rules.py` `CooldownCandles` | NOT APPLICABLE | The rule compares the candidate against `state.last_signal_at`, which is rebuilt from the **persistent store** on every check, so the cooldown survives the worker handovers. The chain evaluates each rule once per signal against one snapshot, so no rule can act on a half-updated state. |

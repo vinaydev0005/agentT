@@ -9,7 +9,7 @@ not: [docs/PROGRESS.md](docs/PROGRESS.md) · how to operate it: [docs/RUNBOOK.md
 
 ## Status
 
-All six phases of the [build plan](docs/PLAN.md) are implemented and tested — **620 tests pass**,
+All six phases of the [build plan](docs/PLAN.md) are implemented and tested — **626 tests pass**,
 with strict typing and a clean lint. The 24×7 GitHub Actions deployment (`worker.yml`,
 `watchdog.yml`, `bootstrap.yml`) has **not** been exercised on a real repo yet, and the forward
 test still needs real time and your own accounts. Crypto and order execution are not built — the
