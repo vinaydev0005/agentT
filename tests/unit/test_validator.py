@@ -98,7 +98,7 @@ def _weekend_frame() -> pd.DataFrame:
             "high": [1.2] * len(index),
             "low": [1.0] * len(index),
             "close": [1.1] * len(index),
-        },  # noqa: E501
+        },
         index=index,
     )
 
@@ -131,7 +131,7 @@ def test_midweek_hole_still_reported_with_calendar() -> None:
             "high": [1.2] * len(holed),
             "low": [1.0] * len(holed),
             "close": [1.1] * len(holed),
-        },  # noqa: E501
+        },
         index=holed,
     )
     problems = validate_candles(df, "15m", calendar=calendar)

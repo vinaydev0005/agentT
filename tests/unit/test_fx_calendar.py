@@ -34,8 +34,6 @@ def utc(*args: int) -> datetime:
         (utc(2024, 11, 4, 1, 0), True),
         # mid-week is always open
         (utc(2024, 1, 3, 3, 0), True),
-        # mid-week is always open
-        (utc(2024, 1, 3, 3, 0), True),
     ],
 )
 def test_weekly_open_close_across_dst(moment: datetime, expected: bool) -> None:
