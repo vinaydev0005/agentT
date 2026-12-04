@@ -217,9 +217,12 @@ def _fetch_closed(
     except Exception as exc:  # provider outage: skip, never crash the run loop
         return None, [f"data provider failed: {type(exc).__name__}: {exc}"]
     candles = drop_forming_candle(candles, d.clock.now(), timeframe)
-    problems = validate_candles(
-        candles, timeframe, max_gap_bars=d.max_gap_bars, calendar=d.calendar
-    )
+    # max_bar_lag_bars (d.max_gap_bars) is the freshness window: how stale the newest bar may be.
+    # It is applied as the lag_bars staleness check below in on_candle_closed, not as a history gap
+    # tolerance over the whole 500-bar frame. Passing it to validate_candles would treat the weekend
+    # hole inside every 500-bar window as a fault and reject every frame; the calendar decides which
+    # gaps are real instead.
+    problems = validate_candles(candles, timeframe, calendar=d.calendar)
     return candles, problems
 
 

@@ -16,7 +16,13 @@ import pandas as pd
 from tradingagent.utils.timeutils import ensure_utc, gaps_seconds, timeframe_to_timedelta
 
 NEW_YORK = ZoneInfo("America/New_York")
-_ROLLOVER = time(17, 0)  # 17:00 New York is the FX "day" boundary and the weekly open/close
+_ROLLOVER = time(17, 0)  # 17:00 New York is the FX "day" boundary and the weekly close
+# The FX market itself opens at 17:00 New York, but the free feeds this agent uses publish their
+# first bar of the week at 19:00 New York — 20:00 New York in the two weeks around a daylight-saving
+# change — so the agent waits until 20:00 New York, the only moment every supported feed is
+# guaranteed to have published. The Friday close and the 17:00 New York rollover (the FX day
+# boundary) do not change.
+_WEEK_OPEN = time(20, 0)  # New York: when the FX week opens for our data sources
 
 # name -> (time zone, local start, local end)
 SESSIONS: dict[str, tuple[ZoneInfo, time, time]] = {
@@ -33,19 +39,21 @@ class FxCalendar:
         holidays: Iterable[tuple[int, int]] = ((12, 25), (1, 1)),
         rollover_before_minutes: int = 15,
         rollover_after_minutes: int = 30,
+        week_open_local: time = _WEEK_OPEN,
     ) -> None:
         self._holidays = frozenset(holidays)
         self._before = timedelta(minutes=rollover_before_minutes)
         self._after = timedelta(minutes=rollover_after_minutes)
+        self._week_open = week_open_local
 
     def is_market_open(self, at: datetime) -> bool:
-        """Open from Sunday 17:00 to Friday 17:00 New York time."""
+        """Open from Sunday 20:00 to Friday 17:00 New York time (per our data sources)."""
         ny = ensure_utc(at).astimezone(NEW_YORK)
         weekday, local = ny.weekday(), ny.time()
         if weekday == 5:  # Saturday
             return False
         if weekday == 6:  # Sunday
-            return local >= _ROLLOVER
+            return local >= self._week_open
         if weekday == 4:  # Friday
             return local < _ROLLOVER
         return True
@@ -55,12 +63,19 @@ class FxCalendar:
         ny = index.tz_convert(NEW_YORK)
         weekday = np.asarray(ny.day_of_week)
         seconds = np.asarray(ny.hour) * 3600 + np.asarray(ny.minute) * 60 + np.asarray(ny.second)
-        cutoff = _ROLLOVER.hour * 3600
+        # Compare local New York time-of-day against the configured week-open cutoff (not a
+        # UTC-seconds value), so the Sunday cutoff is right across DST weeks.
+        week_open_cutoff = (
+            self._week_open.hour * 3600 + self._week_open.minute * 60 + self._week_open.second
+        )
+        rollover_cutoff = _ROLLOVER.hour * 3600
         return np.where(
             weekday == 5,
             False,
             np.where(
-                weekday == 6, seconds >= cutoff, np.where(weekday == 4, seconds < cutoff, True)
+                weekday == 6,
+                seconds >= week_open_cutoff,
+                np.where(weekday == 4, seconds < rollover_cutoff, True),
             ),
         )
 

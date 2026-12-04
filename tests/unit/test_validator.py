@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 
+from tradingagent.fx.calendar import FxCalendar
 from tradingagent.guards.data_validator import validate_candles
 
 
@@ -64,7 +65,8 @@ def test_calendar_aware_gap_check_accepts_weekends_but_flags_midweek_holes() -> 
 
     step = pd.Timedelta(minutes=15)
     friday = pd.date_range("2024-01-05 20:00", "2024-01-05 21:45", freq=step, tz="UTC")
-    sunday = pd.date_range("2024-01-07 22:00", "2024-01-07 23:00", freq=step, tz="UTC")
+    # Sunday evening bars, after the new week open (20:00 EST = 2024-01-08 01:00 UTC)
+    sunday = pd.date_range("2024-01-08 01:00", "2024-01-08 02:00", freq=step, tz="UTC")
     weekend = friday.append(sunday)
 
     def frame(index: pd.DatetimeIndex) -> pd.DataFrame:
@@ -81,3 +83,56 @@ def test_calendar_aware_gap_check_accepts_weekends_but_flags_midweek_holes() -> 
     problems = validate_candles(frame(holed), "15m", calendar=calendar)
     assert len(problems) == 1 and "unexplained" in problems[0]
     assert validate_candles(frame(holed), "15m") == []  # without a calendar gaps are not checked
+
+
+def _weekend_frame() -> pd.DataFrame:
+    """Friday close followed by Monday open with the whole weekend dropped between them."""
+    step = pd.Timedelta(minutes=15)
+    friday = pd.date_range("2024-01-05 20:00", "2024-01-05 21:45", freq=step, tz="UTC")
+    # Monday after the new week open (20:00 EST = 2024-01-08 01:00 UTC)
+    monday = pd.date_range("2024-01-08 01:00", "2024-01-08 02:00", freq=step, tz="UTC")
+    index = friday.append(monday)
+    return pd.DataFrame(
+        {
+            "open": [1.1] * len(index),
+            "high": [1.2] * len(index),
+            "low": [1.0] * len(index),
+            "close": [1.1] * len(index),
+        },  # noqa: E501
+        index=index,
+    )
+
+
+def test_weekend_spanning_frame_is_accepted() -> None:
+    # Regression test for the deployment blocker: a live-style frame that spans a weekend gap is
+    # accepted (no problems) when the calendar decides which gaps are real.
+    calendar = FxCalendar()
+    assert validate_candles(_weekend_frame(), "15m", calendar=calendar) == []
+
+
+def test_weekend_spanning_frame_ignores_max_gap_bars() -> None:
+    # Even with max_gap_bars=2 supplied, a calendar present must not report "gap larger than 2 bars"
+    # for the weekend hole inside a 500-bar-style window.
+    calendar = FxCalendar()
+    problems = validate_candles(_weekend_frame(), "15m", calendar=calendar, max_gap_bars=2)
+    assert not any("gap larger than" in p for p in problems)
+
+
+def test_midweek_hole_still_reported_with_calendar() -> None:
+    # Fail-closed must survive the fix: a Tuesday hole inside the market session is still
+    # "unexplained by market closure".
+    calendar = FxCalendar()
+    step = pd.Timedelta(minutes=15)
+    tuesday = pd.date_range("2024-01-02 10:00", "2024-01-02 12:00", freq=step, tz="UTC")
+    holed = tuesday.delete(slice(3, 6))
+    df = pd.DataFrame(
+        {
+            "open": [1.1] * len(holed),
+            "high": [1.2] * len(holed),
+            "low": [1.0] * len(holed),
+            "close": [1.1] * len(holed),
+        },  # noqa: E501
+        index=holed,
+    )
+    problems = validate_candles(df, "15m", calendar=calendar)
+    assert len(problems) == 1 and "unexplained" in problems[0]

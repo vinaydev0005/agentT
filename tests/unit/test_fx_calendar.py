@@ -15,23 +15,25 @@ def utc(*args: int) -> datetime:
 @pytest.mark.parametrize(
     ("moment", "expected"),
     [
-        # winter (EST = UTC-5): Friday close and Sunday open at 22:00 UTC
+        # winter (EST = UTC-5): Friday close 22:00 UTC; Sunday open 20:00 EST = 01:00 UTC Monday
         (utc(2024, 1, 5, 21, 59), True),
         (utc(2024, 1, 5, 22, 0), False),
         (utc(2024, 1, 6, 12, 0), False),
-        (utc(2024, 1, 7, 21, 59), False),
-        (utc(2024, 1, 7, 22, 0), True),
-        # summer (EDT = UTC-4): 21:00 UTC
+        (utc(2024, 1, 8, 0, 59), False),  # Sunday just before the 20:00 EST open
+        (utc(2024, 1, 8, 1, 0), True),  # exactly at the 20:00 EST open
+        # summer (EDT = UTC-4): Sunday open at 20:00 EDT = 00:00 UTC Monday
         (utc(2024, 7, 5, 20, 59), True),
         (utc(2024, 7, 5, 21, 0), False),
-        (utc(2024, 7, 7, 20, 59), False),
-        (utc(2024, 7, 7, 21, 0), True),
-        # US DST starts Sunday 2024-03-10: the Sunday open moves to 21:00 UTC that very day
-        (utc(2024, 3, 10, 20, 59), False),
-        (utc(2024, 3, 10, 21, 0), True),
-        # US DST ends Sunday 2024-11-03: the Sunday open is 22:00 UTC
-        (utc(2024, 11, 3, 21, 59), False),
-        (utc(2024, 11, 3, 22, 0), True),
+        (utc(2024, 7, 7, 23, 0), False),  # Sunday just before the 20:00 EDT open
+        (utc(2024, 7, 8, 0, 0), True),  # exactly at the 20:00 EDT open
+        # US DST starts Sunday 2024-03-10: the Sunday open moves to 20:00 EDT = 00:00 UTC Monday
+        (utc(2024, 3, 10, 23, 59), False),
+        (utc(2024, 3, 11, 0, 0), True),
+        # US DST ends Sunday 2024-11-03: the Sunday open is 20:00 EST = 01:00 UTC Monday
+        (utc(2024, 11, 4, 0, 59), False),
+        (utc(2024, 11, 4, 1, 0), True),
+        # mid-week is always open
+        (utc(2024, 1, 3, 3, 0), True),
         # mid-week is always open
         (utc(2024, 1, 3, 3, 0), True),
     ],
@@ -112,7 +114,8 @@ def test_holidays() -> None:
 def test_weekend_gap_is_expected_but_midweek_gap_is_not() -> None:
     step = pd.Timedelta(minutes=15)
     friday = pd.date_range("2024-01-05 20:00", "2024-01-05 21:45", freq=step, tz="UTC")
-    sunday = pd.date_range("2024-01-07 22:00", "2024-01-07 23:00", freq=step, tz="UTC")
+    # Sunday evening bars, after the new week open (20:00 EST = 2024-01-08 01:00 UTC)
+    sunday = pd.date_range("2024-01-08 01:00", "2024-01-08 02:00", freq=step, tz="UTC")
     assert CAL.unexpected_gaps(friday.append(sunday), "15m") == []
     tuesday = pd.date_range("2024-01-02 10:00", "2024-01-02 12:00", freq=step, tz="UTC")
     holed = tuesday.delete(slice(3, 6))

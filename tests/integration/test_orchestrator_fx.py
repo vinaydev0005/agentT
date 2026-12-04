@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -21,6 +22,7 @@ from tradingagent.backtest.runner import run_replay
 from tradingagent.domain.events import (
     CandleClosed,
     ComponentError,
+    DataRejected,
     OutcomeResolved,
     SignalSuppressed,
 )
@@ -104,7 +106,7 @@ def test_session_rule_uses_the_calendar() -> None:
     [
         (datetime(2024, 1, 6, 12, 0, tzinfo=UTC), False),  # Saturday
         (datetime(2024, 1, 7, 22, 0, tzinfo=UTC), False),  # candle 21:45-22:00 ends AT the open
-        (datetime(2024, 1, 7, 22, 15, tzinfo=UTC), True),  # first candle of the new week
+        (datetime(2024, 1, 8, 1, 15, tzinfo=UTC), True),  # first candle after the new week open
         (datetime(2024, 1, 5, 22, 0, tzinfo=UTC), True),  # last candle of the week (ends 17:00 NY)
         (datetime(2024, 1, 5, 22, 15, tzinfo=UTC), False),  # first candle after the close
     ],
@@ -152,3 +154,42 @@ def test_outcomes_are_correct_end_to_end(env: Env) -> None:
             assert hit_sl and outcome.r_multiple == pytest.approx(-1.0)
         elif outcome.result.value == "TP_HIT":
             assert hit_tp and not hit_sl and outcome.r_multiple == pytest.approx(2.0)
+
+
+def test_weekend_gap_frame_is_accepted_and_can_still_produce_a_signal() -> None:
+    # Regression test for the deployment blocker: a frame spanning a weekend gap must pass the
+    # data gate (no DataRejected) and the pipeline can still emit a signal.
+    step = pd.Timedelta(minutes=15)
+    friday = pd.date_range("2024-01-05 19:00", "2024-01-05 21:45", freq=step, tz="UTC")
+    closes = pullback_closes()
+    monday = pd.date_range("2024-01-08 01:00", periods=len(closes), freq=step, tz="UTC")
+    index = friday.append(monday)
+    all_closes = [1.10] * len(friday) + list(closes)
+    open_ = np.concatenate([[all_closes[0]], all_closes[:-1]])
+    high = np.maximum(open_, all_closes) + 0.0002
+    low = np.minimum(open_, all_closes) - 0.0002
+    frame = pd.DataFrame(
+        {"open": open_, "high": high, "low": low, "close": all_closes}, index=index
+    )
+    frames = {(SYMBOL, "15m"): frame, (SYMBOL, "1h"): uptrend_htf()}
+    clock = FakeClock(datetime(2024, 1, 8, 21, 30, tzinfo=UTC))
+    provider = ReplayProvider(frames, clock)
+    store, notifier = InMemoryStore(), RecordingNotifier()
+    deps = Deps(
+        data=provider,
+        clock=clock,
+        store=store,
+        notify=notifier,
+        strategies=[ActiveStrategy(TrendPullback(), mode="live")],
+        risk=RiskChain(),
+        kill_switch=KillSwitch(),
+        calendar=FxCalendar(),
+        account_equity=100000.0,
+        account_currency="USD",
+        risk_per_trade_pct=0.5,
+    )
+    at = datetime(2024, 1, 8, 21, 30, tzinfo=UTC)
+    signals = on_candle_closed(CandleClosed(at=at, symbol=SYMBOL, timeframe="15m"), deps)
+    rejected = [e for e in store.events if isinstance(e, DataRejected)]
+    assert rejected == [], f"weekend gap wrongly rejected: {[e.problems for e in rejected]}"
+    assert len(signals) == 1 and signals[0].side.value == "BUY"

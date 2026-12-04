@@ -59,12 +59,17 @@ def validate_candles(
     if len(index) > 1 and (max_gap_bars is not None or calendar is not None):
         step = timeframe_to_timedelta(timeframe).total_seconds()
         gaps = gaps_seconds(pd.DatetimeIndex(index))
-        if max_gap_bars is not None and (gaps > step * max_gap_bars).any():
+        if calendar is not None:
+            # The calendar knows which holes the market closure explains (weekends, holidays), so
+            # only calendar-unexplained gaps are reported. The size threshold must not blame a hole
+            # the closure explains; report each gap exactly once.
+            if (gaps > step).any():
+                holes = calendar.unexpected_gaps(pd.DatetimeIndex(index), timeframe)
+                if holes:
+                    problems.append(
+                        f"{len(holes)} gap(s) unexplained by market closure, first {holes[0]}"
+                    )
+        elif max_gap_bars is not None and (gaps > step * max_gap_bars).any():
+            # Without a calendar the size threshold is the only way to tell a weekend from a fault.
             problems.append(f"gap larger than {max_gap_bars} bars")
-        if calendar is not None and (gaps > step).any():
-            holes = calendar.unexpected_gaps(pd.DatetimeIndex(index), timeframe)
-            if holes:
-                problems.append(
-                    f"{len(holes)} gap(s) unexplained by market closure, first {holes[0]}"
-                )
     return problems

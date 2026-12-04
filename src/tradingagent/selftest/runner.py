@@ -217,8 +217,8 @@ def check_calendar(_: Path | None) -> CheckResult:
     cases = [
         (datetime(2024, 1, 5, 21, 59, tzinfo=UTC), True),  # winter Friday, before 17:00 EST
         (datetime(2024, 1, 5, 22, 0, tzinfo=UTC), False),
-        (datetime(2024, 7, 7, 20, 59, tzinfo=UTC), False),  # summer Sunday, before 17:00 EDT
-        (datetime(2024, 7, 7, 21, 0, tzinfo=UTC), True),
+        (datetime(2024, 7, 7, 23, 59, tzinfo=UTC), False),  # summer Sunday, before 20:00 EDT open
+        (datetime(2024, 7, 8, 0, 0, tzinfo=UTC), True),  # exactly at the 20:00 EDT open
     ]
     for moment, expected in cases:
         if calendar.is_market_open(moment) is not expected:
@@ -231,6 +231,13 @@ def check_calendar(_: Path | None) -> CheckResult:
     scalar = [calendar.is_market_open(t.to_pydatetime()) for t in index]
     if list(calendar.open_mask(index)) != scalar:
         return CheckResult("calendar", False, "vectorized and scalar calendars disagree")
+    # the weekend break inside a 500-bar window must be explained, not flagged
+    friday = pd.date_range("2024-01-05 20:00", "2024-01-05 21:45", freq="15min", tz="UTC")
+    monday = pd.date_range("2024-01-08 01:00", "2024-01-08 02:00", freq="15min", tz="UTC")
+    if calendar.unexpected_gaps(pd.DatetimeIndex(friday.append(monday)), "15m"):
+        return CheckResult(
+            "calendar", False, "weekend break inside a frame wrongly flagged as unexpected"
+        )
     return CheckResult("calendar", True, "weekly open/close, rollover, sessions, DST")
 
 
