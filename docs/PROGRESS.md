@@ -45,3 +45,7 @@ reasoning is written down here so that overrule is possible.
 | `wiring.py` `build_live` | NOT APPLICABLE | `build_live` raises `ConfigError` for any `settings.mode` other than `signal_only`, so it cannot build a trading setup. |
 | `risk/rules.py` `MaxCurrencyExposure` | FALSE POSITIVE | Exposure is **risk**, not notional: `currency_exposure()` (in `risk/state.py`) adds `signal.risk_pct` to the base currency and takes it off the quote currency. A notional cap would block every trade (the notional is roughly a thousand times the equity), and positions in opposite directions on one currency net out, so only the really exposed currency counts. |
 | `risk/rules.py` `CooldownCandles` | NOT APPLICABLE | The rule compares the candidate against `state.last_signal_at`, which is rebuilt from the **persistent store** on every check, so the cooldown survives the worker handovers. The chain evaluates each rule once per signal against one snapshot, so no rule can act on a half-updated state. |
+
+**Confirmed by the owner on 2026-12-04**: all four dispositions stand as written — no code change
+was needed for any of them. They stay recorded here so that a later reader can see why each
+finding was disposed of rather than just that it was.
