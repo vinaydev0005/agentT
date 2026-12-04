@@ -219,10 +219,10 @@ def _fetch_closed(
     candles = drop_forming_candle(candles, d.clock.now(), timeframe)
     # max_bar_lag_bars (d.max_gap_bars) is the freshness window: how stale the newest bar may be.
     # It is applied as the lag_bars staleness check below in on_candle_closed. It is also passed to
-    # validate_candles so that a Deps without a calendar still has a gap tolerance: without a
-    # calendar the size threshold is the only way to tell a weekend from a fault. When a calendar
-    # is present it decides which gaps are real, so the weekend hole inside a 500-bar frame is
-    # explained while a midweek hole is still reported.
+    # validate_candles as the gap tolerance for a Deps without a calendar, where the size threshold
+    # is the only way to tell a weekend from a fault. When a calendar is present the calendar
+    # decides which gaps are real and this tolerance is ignored: the weekend hole inside a
+    # 500-bar frame is explained, while a midweek hole is still reported.
     problems = validate_candles(
         candles, timeframe, max_gap_bars=d.max_gap_bars, calendar=d.calendar
     )
