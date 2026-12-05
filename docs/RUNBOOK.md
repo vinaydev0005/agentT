@@ -243,6 +243,7 @@ demotion.
 | `Yahoo returned HTTP 429` | Yahoo throttled you | wait, add a fallback source |
 | No Telegram messages | token/chat id wrong, or repo not running | `/status`; check the Actions run log |
 | The chain stopped | handoff or watchdog failed | re-dispatch the worker by hand from the Actions tab |
+| The worker fails in a couple of minutes, again and again | a startup step failed (install, seed, selftest) — the `handoff` job dispatches the successor even after a failure, so the chain retries in a tight loop | **Actions → 24x7 Signal Worker → Disable workflow** (stop the loop), open the failed run's log, fix the cause, then re-enable and dispatch the worker by hand |
 | The cache save failed | Actions cache error | ≤1 cycle of signals lost — it is reported, not hidden; keep going |
 | The job hit its 355-minute cap | worker deadline reached | the handoff still dispatches the successor |
 | State is far behind | archive shorter than 45 days | the worker logs and reports the gap; it never replays stale bars as fresh |
