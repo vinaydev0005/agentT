@@ -258,6 +258,16 @@ def test_bootstrap_cache_key_starts_with_state_v1_bootstrap() -> None:
     assert save_step["with"]["key"].startswith("state-v1-bootstrap-")
 
 
+def test_bootstrap_cache_save_uses_if_always() -> None:
+    """Spec §7: the cache save step must run even when the download step fails,
+    so a partial download is still preserved across runs (resume works)."""
+    _, doc = load("bootstrap")
+    save_step = [
+        s for s in doc["jobs"]["bootstrap"]["steps"] if s.get("uses") == "actions/cache/save@v4"
+    ][0]
+    assert save_step.get("if") == "always()"
+
+
 # ---------------- file-level guards ----------------
 
 

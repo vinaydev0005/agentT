@@ -214,7 +214,7 @@ def _cmd_download_history(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     data_dir = Path(args.db).parent
     config = load_config(config_dir)
-    summary = download_history(
+    result = download_history(
         args.symbol,
         int(args.days),
         datetime.now(UTC),
@@ -223,11 +223,11 @@ def _cmd_download_history(args: argparse.Namespace) -> int:
         symbol_map=config.symbols.forex.symbol_map,
         max_minutes=args.max_minutes,
     )
-    print(summary)
+    print(result)
     # A partial download (failed hours or deadline cut short) must be visible
     # as a failure in the Actions UI: print the INCOMPLETE line and exit
     # non-zero so the step is flagged. A complete download exits 0.
-    if "re-run to continue" in summary:
+    if not result.complete:
         print("INCOMPLETE - re-run the bootstrap to continue from where it stopped")
         return 1
     return 0

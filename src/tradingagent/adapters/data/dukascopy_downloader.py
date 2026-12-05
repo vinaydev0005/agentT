@@ -10,6 +10,7 @@ the archive rather than a silently missing bar.
 
 from __future__ import annotations
 
+import http.client
 import lzma
 import os
 import struct
@@ -20,7 +21,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 import numpy as np
@@ -99,12 +100,14 @@ def _fetch_hour(
 ) -> HourResult:
     """Fetch one hour of .bi5 data with retries, returning an ``HourResult``.
 
-    Retries on HTTP 429/500/502/503/504 and on URLError (connection failures
-    and timeouts), waiting ``backoff_seconds * 2 ** (attempt - 1)`` seconds
-    (capped at 60s) before attempt *n*. HTTP 404 means "no data for this
-    hour" and is returned as empty without retrying. After all attempts are
-    exhausted for a transient error the hour is counted as a failed hour --
-    this function never raises for a transient failure.
+    Retries on HTTP 429/500/502/503/504 and on connection-level failures
+    (URLError, TimeoutError, socket.timeout, http.client.HTTPException such as
+    IncompleteRead), waiting ``backoff_seconds * 2 ** (attempt - 1)`` seconds
+    (capped at 60s) before attempt *n*. HTTP 404 means "no data for this hour"
+    and is returned as empty without retrying. Any other HTTP status that is
+    not transient counts as a failed hour without retrying. After the attempts
+    are exhausted the hour is counted as failed -- this function never raises
+    for a fetch failure.
 
     When ``deadline`` is given, each backoff sleep is capped at the remaining
     time so the deadline is never overslept.
@@ -128,8 +131,11 @@ def _fetch_hour(
             if e.code == 404:
                 return HourResult(data=None, failed=False)  # empty hour, not failed
             if e.code not in _TRANSIENT_HTTP_CODES:
-                raise
-        except URLError:
+                # Any unexpected status (e.g. 403): failed hour, no retry,
+                # never let it escape and take the run down.
+                return HourResult(data=None, failed=True)
+        except (OSError, http.client.HTTPException):
+            # URLError, TimeoutError, socket.timeout, IncompleteRead, etc.
             pass  # transient: retry below
 
         if attempt <= retries:
@@ -379,7 +385,15 @@ def download_dukascopy_m1(
         elif result.data is None:
             hours_empty += 1
         else:
-            ticks = _parse_bi5(result.data)
+            try:
+                ticks = _parse_bi5(result.data)
+            except (lzma.LZMAError, struct.error, ValueError):
+                # Undecodable / corrupted / zero-length payload: count the hour
+                # as failed so a partially downloaded hour is never silently
+                # treated as covered. A bad payload leaves a visible gap.
+                hours_failed += 1
+                current += timedelta(hours=1)
+                continue
             m1 = _ticks_to_m1(ticks, current)
             if not m1.empty:
                 all_frames.append(m1)

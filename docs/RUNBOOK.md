@@ -80,8 +80,9 @@ aggregation step.
 The download is **resumable**: Dukascopy throttles hard on bursts of hourly requests, so a partial
 run is expected under throttling. Failed hours leave a visible gap in the archive (never a silently
 missing bar) and the resume artifact under `data/history/` remembers which hours were already
-fetched. **Re-run the Bootstrap Archive (or `tradingagent download-history`) until it reports a
-complete download.** Each run picks up where the previous one stopped.
+fetched. A partially downloaded hour counts as covered and is **not** re-fetched on the next run;
+if you need to refetch a suspect hour, delete the M1 resume artifact under `data/history/` and
+re-run the bootstrap from scratch. **Re-run the Bootstrap Archive (or `tradingagent download-history`) until it reports a complete download.** Each run picks up where the previous one stopped.
 
 ### Step 6. Run the 24x7 Signal Worker workflow
 

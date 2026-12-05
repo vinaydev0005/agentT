@@ -14,6 +14,11 @@ from tradingagent.adapters.data.dukascopy_downloader import DownloadResult
 from tradingagent.adapters.data.history import save_candles
 from tradingagent.adapters.data.seed import (
     YAHOO_SEED_DAYS,
+    DownloadSummary,
+    _basis_path,
+    _m1_path,
+    _staging_path,
+    _validate_symbol,
     basis_offset,
     download_history,
     fetch_yahoo_window,
@@ -92,6 +97,36 @@ def test_basis_offset_overlap_is_by_timestamp_not_position() -> None:
 
 def test_basis_offset_empty() -> None:
     assert basis_offset(_frame(["2024-01-01 00:00"], [1.0]), _frame([], [])) == 0.0
+
+
+# ---------------- F4: symbol validation for path builders ----------------
+
+
+def test_validate_symbol_accepts_well_formed() -> None:
+    assert _validate_symbol("EUR_USD") == "EUR_USD"
+    assert _validate_symbol("XBT_USD") == "XBT_USD"
+    assert _validate_symbol("A1_B2") == "A1_B2"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["eur_usd", "EURUSD", "EUR USD", "EUR/USD", "EUR..USD", "EUR_USD_X", " ../etc", ""],
+)
+def test_validate_symbol_rejects_malformed(bad: str) -> None:
+    with pytest.raises(ValueError, match="invalid symbol"):
+        _validate_symbol(bad)
+
+
+def test_path_builders_reject_bad_symbol(tmp_path: Path) -> None:
+    """F4: every path builder validates the symbol so path traversal cannot reach
+    _m1_path / _staging_path / _basis_path."""
+    for builder in (_m1_path, _staging_path, _basis_path):
+        with pytest.raises(ValueError, match="invalid symbol"):
+            builder(tmp_path, "EUR/..//USD")
+    # well-formed symbol builds a path under data/history without separators
+    p = _m1_path(tmp_path, "EUR_USD")
+    assert p == tmp_path / "history" / "EUR_USD_m1.csv"
+    assert ".." not in str(p) and "/" not in p.name
 
 
 def _yahoo_get(frame: pd.DataFrame, requests: list):
@@ -284,7 +319,7 @@ def test_download_history_stages_bid_ohlc_and_writes_basis(tmp_path: Path) -> No
     assert len(requests) == 1
     assert "EURUSD=X" in requests[0][0]
     # Summary line states which way the offset points.
-    assert summary is not None and "added to the Dukascopy bid series" in summary
+    assert summary is not None and "added to the Dukascopy bid series" in str(summary)
 
 
 def test_download_history_uses_bid_for_offset_not_ask(tmp_path: Path) -> None:
@@ -454,8 +489,8 @@ def test_download_history_partial_stages_and_does_not_raise(tmp_path: Path) -> N
     staged = pd.read_csv(staging, index_col=["time"], parse_dates=["time"])
     assert len(staged) == 2
     # Summary reports the truth: fetched, empty, failed, and the re-run hint.
-    assert "3 failed" in summary
-    assert "re-run to continue" in summary
+    assert "3 failed" in str(summary)
+    assert "re-run to continue" in str(summary)
 
 
 def test_seed_archive_uses_persisted_basis_for_dukascopy_only_bar(tmp_path: Path) -> None:
@@ -640,11 +675,14 @@ def test_cli_download_history_incomplete_exits_nonzero_and_prints_incomplete(
 
     def fake_download_history(
         symbol, days, now, data_dir, get=None, symbol_map=None, max_minutes=None
-    ) -> str:
+    ):
         seen["max_minutes"] = max_minutes
-        return (
-            "EUR_USD: wrote 100 15m bars (...); "
-            "1 hours fetched, 0 empty, 3 failed - re-run to continue"
+        return DownloadSummary(
+            summary=(
+                "EUR_USD: wrote 100 15m bars (...); "
+                "1 hours fetched, 0 empty, 3 failed - re-run to continue"
+            ),
+            complete=False,
         )
 
     monkeypatch.setattr("tradingagent.adapters.data.seed.download_history", fake_download_history)
@@ -677,8 +715,8 @@ def test_cli_download_history_complete_exits_zero(monkeypatch: pytest.MonkeyPatc
 
     def fake_download_history(
         symbol, days, now, data_dir, get=None, symbol_map=None, max_minutes=None
-    ) -> str:
-        return "EUR_USD: wrote 100 15m bars (complete)"
+    ):
+        return DownloadSummary(summary="EUR_USD: wrote 100 15m bars (complete)", complete=True)
 
     monkeypatch.setattr("tradingagent.adapters.data.seed.download_history", fake_download_history)
     monkeypatch.setattr(

@@ -27,9 +27,12 @@ jobs:
       - name: Install deps
         run: pip install -e ".[dev]"
       - name: Download the deep history
+        env:
+          SYMBOL: ${{ inputs.symbol }}
+          DAYS: ${{ inputs.days }}
         run: |
           python -m tradingagent download-history --config-dir config --db data/agent.db \
-            --symbol "${{ inputs.symbol }}" --days ${{ inputs.days }} --max-minutes 300
+            --symbol "$SYMBOL" --days "$DAYS" --max-minutes 300
       - name: Save the staging cache
         if: always()
         uses: actions/cache/save@v4

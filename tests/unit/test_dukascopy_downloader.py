@@ -7,6 +7,8 @@ they are counted as failed, never mistaken for an empty hour.
 
 from __future__ import annotations
 
+import http.client
+import lzma
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -124,6 +126,56 @@ def test_fetch_hour_urlerror_is_failed_not_empty(monkeypatch: pytest.MonkeyPatch
 
     assert result.data is None
     assert result.failed is True
+
+
+def test_fetch_hour_timeout_error_is_transient(monkeypatch: pytest.MonkeyPatch) -> None:
+    """TimeoutError is a transient connection failure: retried then failed, never raised."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+    _install_urlopen(monkeypatch, [TimeoutError("timed out")] * 5)
+
+    result = _fetch_hour(SYMBOL, FIXED_START)
+
+    assert result.data is None
+    assert result.failed is True
+    assert sleeps == [2.0, 4.0, 8.0, 16.0, 32.0]
+
+
+def test_fetch_hour_socket_timeout_is_transient(monkeypatch: pytest.MonkeyPatch) -> None:
+    """socket.timeout (an OSError) is retried then counted as failed."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+    _install_urlopen(monkeypatch, [TimeoutError("timed out")] * 5)
+
+    result = _fetch_hour(SYMBOL, FIXED_START)
+
+    assert result.data is None
+    assert result.failed is True
+
+
+def test_fetch_hour_http_exception_is_transient(monkeypatch: pytest.MonkeyPatch) -> None:
+    """http.client.HTTPException (e.g. IncompleteRead) is retried then failed."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+    _install_urlopen(monkeypatch, [http.client.IncompleteRead(b"partial")] * 5)
+
+    result = _fetch_hour(SYMBOL, FIXED_START)
+
+    assert result.data is None
+    assert result.failed is True
+
+
+def test_fetch_hour_403_is_failed_without_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Any non-404/non-transient status (e.g. 403) -> failed hour, no retry, no escape."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+    _install_urlopen(monkeypatch, [_FakeHTTPError(403)])
+
+    result = _fetch_hour(SYMBOL, FIXED_START)
+
+    assert result.data is None
+    assert result.failed is True
+    assert sleeps == []  # not retried
 
 
 def test_fetch_hour_404_is_empty_not_failed_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -338,6 +390,59 @@ def test_download_404_hour_is_empty_not_failed(monkeypatch: pytest.MonkeyPatch) 
     assert result.hours_empty == 1
     assert result.hours_failed == 0
     assert result.complete is True
+
+
+def test_download_undecodable_payload_is_failed_hour(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F1: a payload that _parse_bi5 cannot decode (LZMAError) -> failed hour,
+    not an empty hour, download continues, hour never marked covered."""
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    fail_hour = FIXED_START + timedelta(hours=3)
+
+    def fake_fetch(symbol, dt, deadline=None, **kwargs):
+        # Each hour returns distinct bytes; fail_hour's bytes are undecodable.
+        data = b"corrupt" if dt == fail_hour else BYTES
+        return HourResult(data=data, failed=False)
+
+    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader._fetch_hour", fake_fetch)
+
+    def fake_parse(data):
+        if data == b"corrupt":
+            raise lzma.LZMAError("corrupt")
+        return [(0, 1.0, 1.0, 0.1, 0.1)]
+
+    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader._parse_bi5", fake_parse)
+
+    def fake_ticks_to_m1(ticks, base_dt: datetime) -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "bid_open": [1.0],
+                "bid_high": [1.0],
+                "bid_low": [1.0],
+                "bid_close": [1.0],
+                "ask_open": [1.0],
+                "ask_high": [1.0],
+                "ask_low": [1.0],
+                "ask_close": [1.0],
+                "volume": [1.0],
+            },
+            index=pd.DatetimeIndex([base_dt], tz="UTC"),
+        )
+
+    monkeypatch.setattr(
+        "tradingagent.adapters.data.dukascopy_downloader._ticks_to_m1", fake_ticks_to_m1
+    )
+
+    result = download_dukascopy_m1(
+        SYMBOL,
+        FIXED_START,
+        FIXED_END,
+        pause_seconds=0.0,
+    )
+
+    assert result.hours_failed == 1
+    assert result.hours_fetched == 23
+    assert result.complete is False
+    assert fail_hour not in result.frame.index
 
 
 def test_download_skips_closed_hours_without_request(monkeypatch: pytest.MonkeyPatch) -> None:

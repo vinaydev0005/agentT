@@ -8,7 +8,9 @@ The 1h file is always the resampling of the merged 15m, so the two timeframes ca
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -37,6 +39,41 @@ YAHOO_SEED_DAYS = 60
 STAGING_SUFFIX = "_15m.csv"
 BASIS_SUFFIX = "_basis.json"
 M1_SUFFIX = "_m1.csv"
+
+# Dukascopy symbol shape used for path building: uppercase alnum pair separated
+# by a single underscore (e.g. "EUR_USD"). Paths are built from unvalidated
+# symbol input, so we validate here to prevent path traversal / injection of
+# "..", "/", or other shell-unfriendly characters via the symbol argument.
+_SYMBOL_RE = re.compile(r"^[A-Z0-9]+_[A-Z0-9]+$")
+
+
+def _validate_symbol(symbol: str) -> str:
+    """Validate a Dukascopy/Yahoo symbol used to build on-disk paths.
+
+    Raises ValueError when the symbol does not match ``^[A-Z0-9]+_[A-Z0-9]+$``,
+    so a malicious or mistyped symbol can never inject path separators into
+    ``_m1_path`` / ``_staging_path`` / ``_basis_path``.
+    """
+    if not isinstance(symbol, str) or not _SYMBOL_RE.fullmatch(symbol):
+        raise ValueError(f"invalid symbol {symbol!r}: expected ^[A-Z0-9]+_[A-Z0-9]+$")
+    return symbol
+
+
+@dataclass(frozen=True)
+class DownloadSummary:
+    """Structured result of :func:`download_history`.
+
+    `summary` is the human-readable line printed to the user / Actions log. `complete`
+    is the *structural* completeness flag: ``False`` when any hour failed or the
+    deadline cut the run short, meaning a re-run is needed. ``__str__`` returns the
+    summary so the result drops in wherever a string was previously printed.
+    """
+
+    summary: str
+    complete: bool
+
+    def __str__(self) -> str:
+        return self.summary
 
 
 def fetch_yahoo_window(
@@ -138,15 +175,18 @@ def save_basis(path: Path, offset: float, now: datetime) -> None:
 
 
 def _staging_path(data_dir: Path, symbol: str) -> Path:
+    _validate_symbol(symbol)
     return Path(data_dir) / "history" / f"{symbol}{STAGING_SUFFIX}"
 
 
 def _basis_path(data_dir: Path, symbol: str) -> Path:
+    _validate_symbol(symbol)
     return Path(data_dir) / "history" / f"{symbol}{BASIS_SUFFIX}"
 
 
 def _m1_path(data_dir: Path, symbol: str) -> Path:
     """The Dukascopy M1 resume artifact: staged next to the 15m file."""
+    _validate_symbol(symbol)
     return Path(data_dir) / "history" / f"{symbol}{M1_SUFFIX}"
 
 
@@ -275,7 +315,7 @@ def download_history(
     symbol_map: dict[str, str] | None = None,
     max_minutes: float | None = None,
     download: Callable[..., DownloadResult] = download_dukascopy_m1,
-) -> str:
+) -> DownloadSummary:
     """Download deep Dukascopy history for `symbol`, stage it as 15m, and persist the basis.
 
     Dukascopy quotes are bid prices. The stagged 15m file holds the bid series in the
@@ -345,10 +385,11 @@ def download_history(
     # Summary line states the truth: hours fetched, hours empty, hours failed,
     # and whether the download completed (partial = re-run to continue).
     complete_tag = "" if result.complete else " - re-run to continue"
-    return (
+    summary = (
         f"{symbol}: wrote {len(renamed)} 15m bars "
         f"({first.date()} -> {last.date()}) to {staging.name}; "
         f"basis offset {offset:+.5f} ({pips:+.2f} pips) added to the Dukascopy bid series; "
         f"{result.hours_fetched} hours fetched, {result.hours_empty} empty, "
         f"{result.hours_failed} failed{complete_tag}"
     )
+    return DownloadSummary(summary=summary, complete=result.complete)
