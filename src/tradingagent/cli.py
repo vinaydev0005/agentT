@@ -221,8 +221,15 @@ def _cmd_download_history(args: argparse.Namespace) -> int:
         data_dir,
         get=_http_get,
         symbol_map=config.symbols.forex.symbol_map,
+        max_minutes=args.max_minutes,
     )
     print(summary)
+    # A partial download (failed hours or deadline cut short) must be visible
+    # as a failure in the Actions UI: print the INCOMPLETE line and exit
+    # non-zero so the step is flagged. A complete download exits 0.
+    if "re-run to continue" in summary:
+        print("INCOMPLETE - re-run the bootstrap to continue from where it stopped")
+        return 1
     return 0
 
 
@@ -442,6 +449,12 @@ def main(argv: list[str] | None = None) -> int:
     download.add_argument("--db", default="data/agent.db")
     download.add_argument("--symbol", default="EUR_USD")
     download.add_argument("--days", type=int, default=365)
+    download.add_argument(
+        "--max-minutes",
+        type=float,
+        default=None,
+        help="stop after this many minutes and return what was downloaded",
+    )
     download.set_defaults(func=_cmd_download_history)
 
     def add_common(parser: argparse.ArgumentParser) -> None:

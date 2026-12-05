@@ -13,6 +13,10 @@
 
 * The GitHub Actions deployment has **not** been exercised on a real repo yet — the worker chain,
   the watchdog repair, and the state handover across handovers all need a live push to confirm.
+* The **Bootstrap Archive** workflow (Dukascopy deep-history download) is an accelerator, not a
+  prerequisite: the worker already seeds an 81-day Yahoo window on its own, so the 45-day learning
+  gate is passed without it. The download is resumable and fails softly under throttling — it never
+  takes the chain down.
 * The Yahoo and Twelve Data adapters follow the documented/observed formats. The **Yahoo** adapter
   has since been run against the live service: `tradingagent datacheck` ends with `DATA SOURCE OK`
   (see "The weekend-gap defect" below). The **Twelve Data** adapter still needs a live run against

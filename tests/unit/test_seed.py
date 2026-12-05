@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 
+from tradingagent.adapters.data.dukascopy_downloader import DownloadResult
 from tradingagent.adapters.data.history import save_candles
 from tradingagent.adapters.data.seed import (
     YAHOO_SEED_DAYS,
@@ -211,9 +213,21 @@ def test_download_history_stages_bid_ohlc_and_writes_basis(tmp_path: Path) -> No
     )
     seen_symbols: list[str] = []
 
-    def download(sym: str, s: datetime, e: datetime) -> pd.DataFrame:
+    def download(
+        sym: str,
+        s: datetime,
+        e: datetime,
+        dest: Path | None = None,
+        max_minutes: float | None = None,
+    ) -> DownloadResult:
         seen_symbols.append(sym)
-        return duk
+        return DownloadResult(
+            frame=duk,
+            hours_fetched=1,
+            hours_empty=0,
+            hours_failed=0,
+            complete=True,
+        )
 
     # Stubbed Yahoo fetch: mid prices overlapping the staging window (same two 15m bins).
     yahoo = pd.DataFrame(
@@ -295,8 +309,20 @@ def test_download_history_uses_bid_for_offset_not_ask(tmp_path: Path) -> None:
         index=pd.DatetimeIndex(["2024-01-02 00:00"], tz="UTC"),
     )
 
-    def download(sym: str, s: datetime, e: datetime) -> pd.DataFrame:
-        return duk
+    def download(
+        sym: str,
+        s: datetime,
+        e: datetime,
+        dest: Path | None = None,
+        max_minutes: float | None = None,
+    ) -> DownloadResult:
+        return DownloadResult(
+            frame=duk,
+            hours_fetched=1,
+            hours_empty=0,
+            hours_failed=0,
+            complete=True,
+        )
 
     def get(url: str, headers) -> tuple[int, str]:
         quote = {
@@ -330,8 +356,20 @@ def test_download_history_uses_bid_for_offset_not_ask(tmp_path: Path) -> None:
 
 
 def test_download_history_raises_when_dukascopy_empty(tmp_path: Path) -> None:
-    def download(sym: str, s: datetime, e: datetime) -> pd.DataFrame:
-        return pd.DataFrame()
+    def download(
+        sym: str,
+        s: datetime,
+        e: datetime,
+        dest: Path | None = None,
+        max_minutes: float | None = None,
+    ) -> DownloadResult:
+        return DownloadResult(
+            frame=pd.DataFrame(),
+            hours_fetched=0,
+            hours_empty=24,
+            hours_failed=0,
+            complete=True,
+        )
 
     with pytest.raises(DataUnavailableError):
         download_history(
@@ -341,6 +379,83 @@ def test_download_history_raises_when_dukascopy_empty(tmp_path: Path) -> None:
             data_dir=tmp_path / "data",
             download=download,
         )
+
+
+def test_download_history_partial_stages_and_does_not_raise(tmp_path: Path) -> None:
+    """A partial download (some hours failed) stages what it got and does not raise;
+    the summary line reports the failure and the re-run hint.
+    """
+    duk = pd.DataFrame(
+        {
+            "bid_open": [1.0999, 1.1000],
+            "bid_high": [1.1001, 1.1002],
+            "bid_low": [1.0998, 1.0999],
+            "bid_close": [1.1000, 1.1001],
+            "ask_open": [1.1001, 1.1004],
+            "ask_high": [1.1003, 1.1005],
+            "ask_low": [1.1000, 1.1003],
+            "ask_close": [1.1002, 1.1006],
+            "volume": [100.0, 200.0],
+        },
+        index=pd.DatetimeIndex(["2024-01-02 00:00", "2024-01-02 00:15"], tz="UTC"),
+    )
+
+    def download(
+        sym: str,
+        s: datetime,
+        e: datetime,
+        dest: Path | None = None,
+        max_minutes: float | None = None,
+    ) -> DownloadResult:
+        return DownloadResult(
+            frame=duk,
+            hours_fetched=1,
+            hours_empty=5,
+            hours_failed=3,
+            complete=False,
+        )
+
+    yahoo = pd.DataFrame(
+        {
+            "open": [1.1010, 1.1011],
+            "high": [1.1011, 1.1012],
+            "low": [1.1009, 1.1010],
+            "close": [1.1010, 1.1011],
+            "volume": [50.0, 50.0],
+        },
+        index=pd.DatetimeIndex(["2024-01-02 00:00", "2024-01-02 00:15"], tz="UTC"),
+    )
+
+    def get(url: str, headers) -> tuple[int, str]:
+        stamps = [int(ts.timestamp()) for ts in yahoo.index]
+        quote = {k: [float(v) for v in yahoo[k]] for k in ("open", "high", "low", "close")}
+        quote["volume"] = [float(v) for v in yahoo["volume"]]
+        body = {
+            "chart": {
+                "result": [{"timestamp": stamps, "indicators": {"quote": [quote]}}],
+                "error": None,
+            }
+        }
+        return 200, json.dumps(body)
+
+    data_dir = tmp_path / "data"
+    summary = download_history(
+        SYMBOL,
+        days=1,
+        now=datetime(2024, 1, 3, tzinfo=UTC),
+        data_dir=data_dir,
+        get=get,
+        download=download,
+    )
+
+    # Does not raise; stages the partial result.
+    staging = data_dir / "history" / "EUR_USD_15m.csv"
+    assert staging.is_file()
+    staged = pd.read_csv(staging, index_col=["time"], parse_dates=["time"])
+    assert len(staged) == 2
+    # Summary reports the truth: fetched, empty, failed, and the re-run hint.
+    assert "3 failed" in summary
+    assert "re-run to continue" in summary
 
 
 def test_seed_archive_uses_persisted_basis_for_dukascopy_only_bar(tmp_path: Path) -> None:
@@ -510,3 +625,75 @@ def test_seed_archive_fetchs_yahoo_when_staging_without_basis(tmp_path: Path) ->
     assert basis_path.is_file()
     assert abs(json.loads(basis_path.read_text())["offset"] - 0.001) < 1e-6
     assert len(requests) == 1  # exactly one Yahoo request on the recovery path.
+
+
+def test_cli_download_history_incomplete_exits_nonzero_and_prints_incomplete(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """§4.10: the CLI exits non-zero on an incomplete download and prints the
+    "re-run to continue" line. It also forwards --max-minutes to download_history."""
+    import argparse
+
+    from tradingagent.cli import _cmd_download_history
+
+    seen: dict = {}
+
+    def fake_download_history(
+        symbol, days, now, data_dir, get=None, symbol_map=None, max_minutes=None
+    ) -> str:
+        seen["max_minutes"] = max_minutes
+        return (
+            "EUR_USD: wrote 100 15m bars (...); "
+            "1 hours fetched, 0 empty, 3 failed - re-run to continue"
+        )
+
+    monkeypatch.setattr("tradingagent.adapters.data.seed.download_history", fake_download_history)
+    monkeypatch.setattr(
+        "tradingagent.config.loader.load_config",
+        lambda config_dir: SimpleNamespace(
+            symbols=SimpleNamespace(forex=SimpleNamespace(symbol_map={}))
+        ),
+    )
+
+    args = argparse.Namespace(
+        symbol="EUR_USD",
+        days=3,
+        config_dir="config",
+        db="data/agent.db",
+        max_minutes=300.0,
+    )
+    rc = _cmd_download_history(args)
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "INCOMPLETE - re-run the bootstrap to continue from where it stopped" in out
+    assert seen["max_minutes"] == 300.0
+
+
+def test_cli_download_history_complete_exits_zero(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    """A complete download exits 0."""
+    import argparse
+
+    from tradingagent.cli import _cmd_download_history
+
+    def fake_download_history(
+        symbol, days, now, data_dir, get=None, symbol_map=None, max_minutes=None
+    ) -> str:
+        return "EUR_USD: wrote 100 15m bars (complete)"
+
+    monkeypatch.setattr("tradingagent.adapters.data.seed.download_history", fake_download_history)
+    monkeypatch.setattr(
+        "tradingagent.config.loader.load_config",
+        lambda config_dir: SimpleNamespace(
+            symbols=SimpleNamespace(forex=SimpleNamespace(symbol_map={}))
+        ),
+    )
+
+    args = argparse.Namespace(
+        symbol="EUR_USD",
+        days=3,
+        config_dir="config",
+        db="data/agent.db",
+        max_minutes=None,
+    )
+    rc = _cmd_download_history(args)
+    assert rc == 0

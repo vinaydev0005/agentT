@@ -29,8 +29,9 @@ jobs:
       - name: Download the deep history
         run: |
           python -m tradingagent download-history --config-dir config --db data/agent.db \
-            --symbol "${{ inputs.symbol }}" --days ${{ inputs.days }}
+            --symbol "${{ inputs.symbol }}" --days ${{ inputs.days }} --max-minutes 300
       - name: Save the staging cache
+        if: always()
         uses: actions/cache/save@v4
         with:
           path: data/

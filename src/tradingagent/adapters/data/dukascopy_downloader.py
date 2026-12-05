@@ -1,11 +1,25 @@
-"""Download and parse Dukascopy tick data (.bi5 format) and aggregate to M1 candles."""
+"""Download and parse Dukascopy tick data (.bi5 format) and aggregate to M1 candles.
+
+The downloader is paced and retrying: Dukascopy throttles hard on bursts of
+hourly .bi5 requests, so each request is followed by a pause, transient
+errors (429, 5xx, connection timeouts) are retried with exponential backoff,
+and a single failed hour never aborts the whole download -- it is recorded
+as a failed hour and the run continues. Failed hours leave a visible gap in
+the archive rather than a silently missing bar.
+"""
 
 from __future__ import annotations
 
 import lzma
+import os
 import struct
-from datetime import datetime, timedelta
+import tempfile
+import time
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import cast
 from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
@@ -17,9 +31,84 @@ import pandas as pd
 # Month is 0-based in URL (0=Jan, 11=Dec)
 TICK_URL = "https://datafeed.dukascopy.com/datafeed/{symbol}/{year}/{month:02d}/{day:02d}/{hour:02d}h_ticks.bi5"
 
+# Pause between requests so the downloader is never a burst. After each
+# request, never before the first and never after the final hour.
+REQUEST_PAUSE_SECONDS = 0.4
 
-def _fetch_bi5(symbol: str, dt: datetime) -> bytes | None:
-    """Download one hour of .bi5 data. Returns None on 404/503."""
+# HTTP codes that are retried with backoff (throttling and server errors).
+_TRANSIENT_HTTP_CODES = (429, 500, 502, 503, 504)
+
+# Incrementally rewrite the resume artifact every N freshly fetched hours so
+# a download cut short by the deadline keeps everything it had.
+_FLUSH_EVERY_HOURS = 50
+
+
+@dataclass(frozen=True)
+class HourResult:
+    """Outcome of fetching a single hour of .bi5 data.
+
+    `data` holds the raw .bi5 bytes when the hour has data, or None when the
+    hour is empty (404) or could not be fetched (failed). `failed`
+    distinguishes the two: False means "no data for this hour" (a normal
+    answer for a closed hour), True means "the hour could not be fetched at
+    all" and must leave a visible gap in the archive.
+    """
+
+    data: bytes | None
+    failed: bool
+
+
+@dataclass(frozen=True)
+class DownloadResult:
+    """Outcome of a full download_dukascopy_m1 run.
+
+    `frame` holds the merged M1 candles. `hours_fetched` counts hours that
+    yielded data, `hours_empty` hours with no data (404, closed weekends),
+    and `hours_failed` hours that could not be fetched after all retries.
+    `complete` is False when the download was cut short by the deadline or
+    when any hour failed; the caller can use it to decide whether to re-run.
+    """
+
+    frame: pd.DataFrame
+    hours_fetched: int
+    hours_empty: int
+    hours_failed: int
+    complete: bool
+
+
+def _is_closed_hour(dt: datetime) -> bool:
+    """The FX week is closed on Saturday and on Sunday before the weekly open.
+
+    Saturday: every hour is skipped. Sunday: every hour before 21:00 UTC is
+    skipped (the FX week opens at 17:00 New York = 21:00 UTC in summer,
+    22:00 UTC in winter, so 21:00 UTC is safe in both). Skipping removes
+    roughly a quarter of all requests and avoids hammering a feed that has
+    nothing to serve.
+    """
+    if dt.weekday() == 5:  # Saturday
+        return True
+    return dt.weekday() == 6 and dt.hour < 21  # Sunday before 21:00 UTC
+
+
+def _fetch_hour(
+    symbol: str,
+    dt: datetime,
+    retries: int = 5,
+    backoff_seconds: float = 2.0,
+    deadline: datetime | None = None,
+) -> HourResult:
+    """Fetch one hour of .bi5 data with retries, returning an ``HourResult``.
+
+    Retries on HTTP 429/500/502/503/504 and on URLError (connection failures
+    and timeouts), waiting ``backoff_seconds * 2 ** (attempt - 1)`` seconds
+    (capped at 60s) before attempt *n*. HTTP 404 means "no data for this
+    hour" and is returned as empty without retrying. After all attempts are
+    exhausted for a transient error the hour is counted as a failed hour --
+    this function never raises for a transient failure.
+
+    When ``deadline`` is given, each backoff sleep is capped at the remaining
+    time so the deadline is never overslept.
+    """
     url = TICK_URL.format(
         symbol=symbol,
         year=dt.year,
@@ -27,16 +116,46 @@ def _fetch_bi5(symbol: str, dt: datetime) -> bytes | None:
         day=dt.day,
         hour=dt.hour,
     )
-    try:
-        with urlopen(url, timeout=30) as resp:
-            data: bytes = resp.read()
-            return data
-    except HTTPError as e:
-        if e.code in (404, 503):
-            return None
-        raise
-    except URLError:
-        return None
+    # retries counts the number of retry attempts after the initial request,
+    # so the waits are backoff_seconds * 2 ** (n - 1) for n = 1..retries:
+    # 2, 4, 8, 16, 32 with the defaults (each capped at 60s).
+    for attempt in range(1, retries + 2):
+        try:
+            with urlopen(url, timeout=30) as resp:
+                data: bytes = resp.read()
+                return HourResult(data=data, failed=False)
+        except HTTPError as e:
+            if e.code == 404:
+                return HourResult(data=None, failed=False)  # empty hour, not failed
+            if e.code not in _TRANSIENT_HTTP_CODES:
+                raise
+        except URLError:
+            pass  # transient: retry below
+
+        if attempt <= retries:
+            wait = min(backoff_seconds * 2 ** (attempt - 1), 60.0)
+            if deadline is not None:
+                remaining = (deadline - datetime.now(UTC)).total_seconds()
+                wait = min(wait, max(0.0, remaining))
+            if wait > 0:
+                time.sleep(wait)
+    return HourResult(data=None, failed=True)  # exhausted: failed hour
+
+
+def _fetch_bi5(
+    symbol: str,
+    dt: datetime,
+    retries: int = 5,
+    backoff_seconds: float = 2.0,
+) -> bytes | None:
+    """Download one hour of .bi5 data with retries.
+
+    Keeps the original ``bytes | None`` seam: returns the raw bytes on
+    success, or None when the hour is empty (404) or when all retries are
+    exhausted (failed hour). Callers that need to distinguish those two cases
+    should use :func:`_fetch_hour` instead, which returns an ``HourResult``.
+    """
+    return _fetch_hour(symbol, dt, retries=retries, backoff_seconds=backoff_seconds).data
 
 
 def _parse_bi5(data: bytes) -> list[tuple[int, float, float, float, float]]:
@@ -125,61 +244,192 @@ def _ticks_to_m1(
     return df
 
 
+def _empty_frame() -> pd.DataFrame:
+    """The canonical empty M1 frame with the expected columns and UTC index."""
+    return pd.DataFrame(
+        columns=[
+            "bid_open",
+            "bid_high",
+            "bid_low",
+            "bid_close",
+            "ask_open",
+            "ask_high",
+            "ask_low",
+            "ask_close",
+            "volume",
+        ],
+        index=pd.DatetimeIndex([], tz="UTC"),
+    )
+
+
+def _covered_hours(frame: pd.DataFrame) -> set[int]:
+    """The set of hour-keys (epoch hour) that `frame` already covers.
+
+    An hour counts as covered when the frame holds at least one minute inside
+    it, so a partially downloaded hour is not re-fetched.
+    """
+    if frame.empty:
+        return set()
+    index = cast(pd.DatetimeIndex, frame.index)
+    seconds = index.tz_convert("UTC").tz_localize(None).astype("datetime64[s]").view("int64")
+    return set((seconds // 3600).tolist())
+
+
+def _write_atomic(dest: Path, frame: pd.DataFrame) -> None:
+    """Write `frame` to `dest` atomically via a temp file + os.replace.
+
+    An interrupted write never corrupts the resume artifact: the temp file
+    lives in the same directory as the destination so `os.replace` is a
+    same-filesystem rename.
+    """
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=dest.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp:
+            frame.to_csv(tmp, index_label="time")
+        os.replace(tmp_name, dest)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(tmp_name)
+        raise
+
+
 def download_dukascopy_m1(
-    symbol: str, start: datetime, end: datetime, dest: Path | None = None
-) -> pd.DataFrame:
+    symbol: str,
+    start: datetime,
+    end: datetime,
+    dest: Path | None = None,
+    pause_seconds: float = REQUEST_PAUSE_SECONDS,
+    max_minutes: float | None = None,
+) -> DownloadResult:
     """Download Dukascopy tick data for date range and aggregate to M1 OHLC.
+
+    Dukascopy throttles hard on bursts of hourly requests: each request is
+    followed by a pause, transient errors are retried with exponential
+    backoff, and a single failed hour never aborts the run.
 
     Args:
         symbol: Dukascopy symbol (e.g., "EURUSD", "GBPUSD" - no underscore)
         start: Start datetime (UTC, inclusive)
         end: End datetime (UTC, exclusive)
-        dest: Optional path to save M1 CSV
+        dest: Optional path to a resume artifact (M1 CSV). When it exists, its
+            hours are loaded and only missing hours are fetched; the merged
+            result is written back incrementally and atomically.
+        pause_seconds: Seconds to pause after each request (not after the
+            final hour).
+        max_minutes: When the deadline passes, stop cleanly and return what
+            has been downloaded. Checked before each request; backoff sleeps
+            never overshoot it.
 
     Returns:
-        DataFrame with M1 bid/ask OHLC candles (UTC index)
+        A `DownloadResult` with the merged M1 frame and per-hour counters.
     """
     if start.tzinfo is None or end.tzinfo is None:
         raise ValueError("start and end must be timezone-aware (UTC)")
     if start >= end:
         raise ValueError("start must be before end")
 
+    # Load any existing resume artifact so we can skip already-covered hours.
+    existing_frame = _empty_frame()
+    if dest is not None and dest.is_file():
+        try:
+            from tradingagent.adapters.data.history import load_candles
+
+            existing_frame = load_candles(dest)
+        except Exception:  # unreadable resume artifact: start fresh
+            existing_frame = _empty_frame()
+    covered = _covered_hours(existing_frame)
+
     all_frames: list[pd.DataFrame] = []
+    if not existing_frame.empty:
+        all_frames.append(existing_frame)
+
     current = start.replace(minute=0, second=0, microsecond=0)
+    deadline: datetime | None = None
+    if max_minutes is not None:
+        deadline = datetime.now(UTC) + timedelta(minutes=max_minutes)
+
+    hours_fetched = 0
+    hours_empty = 0
+    hours_failed = 0
+    fetched_since_flush = 0
+
+    def time_left_seconds() -> float:
+        if deadline is None:
+            return float("inf")
+        return max(0.0, (deadline - datetime.now(UTC)).total_seconds())
 
     while current < end:
-        data = _fetch_bi5(symbol, current)
-        if data is not None:
-            ticks = _parse_bi5(data)
+        # Check the deadline before each request.
+        if deadline is not None and time_left_seconds() <= 0:
+            break
+
+        hour_key = int(current.timestamp() // 3600)
+        if _is_closed_hour(current):
+            hours_empty += 1
+            current += timedelta(hours=1)
+            continue
+        if hour_key in covered:
+            current += timedelta(hours=1)
+            continue
+
+        result = _fetch_hour(symbol, current, deadline=deadline)
+        if result.failed:
+            hours_failed += 1
+        elif result.data is None:
+            hours_empty += 1
+        else:
+            ticks = _parse_bi5(result.data)
             m1 = _ticks_to_m1(ticks, current)
             if not m1.empty:
                 all_frames.append(m1)
+                hours_fetched += 1
+                fetched_since_flush += 1
+            else:
+                hours_empty += 1
+
+        # Periodic incremental + atomic write so a deadline-cut download
+        # keeps everything it had.
+        if dest is not None and fetched_since_flush >= _FLUSH_EVERY_HOURS and all_frames:
+            merged = pd.concat(all_frames).sort_index()
+            merged = merged[~merged.index.duplicated(keep="last")]
+            _write_atomic(dest, merged)
+            fetched_since_flush = 0
+
         current += timedelta(hours=1)
 
+        # Pause after each request, not before the first and not after the
+        # final hour, and never overshoot the deadline.
+        if current < end and pause_seconds > 0:
+            if deadline is not None:
+                pause = min(pause_seconds, time_left_seconds())
+            else:
+                pause = pause_seconds
+            if pause > 0:
+                time.sleep(pause)
+
+    # Final merge: existing + newly downloaded bars, sorted, de-duplicated
+    # (keep last ensures newer data wins on overlap).
     if not all_frames:
-        return pd.DataFrame(
-            columns=[
-                "bid_open",
-                "bid_high",
-                "bid_low",
-                "bid_close",
-                "ask_open",
-                "ask_high",
-                "ask_low",
-                "ask_close",
-                "volume",
-            ],
-            index=pd.DatetimeIndex([], tz="UTC"),
-        )
+        result_frame = _empty_frame()
+    else:
+        result_frame = pd.concat(all_frames).sort_index()
+        result_frame = result_frame[~result_frame.index.duplicated(keep="last")]
+        result_frame.index.name = "time"
 
-    result = pd.concat(all_frames).sort_index()
-    result = result[~result.index.duplicated(keep="last")]
+    complete = hours_failed == 0 and (deadline is None or time_left_seconds() > 0)
 
-    if dest is not None:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        result.to_csv(dest, index_label="time")
+    # Write the final resume artifact (or create it) atomically.
+    if dest is not None and not result_frame.empty:
+        _write_atomic(dest, result_frame)
 
-    return result
+    return DownloadResult(
+        frame=result_frame,
+        hours_fetched=hours_fetched,
+        hours_empty=hours_empty,
+        hours_failed=hours_failed,
+        complete=complete,
+    )
 
 
 def aggregate_ticks_to_m1(

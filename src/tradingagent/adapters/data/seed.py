@@ -14,7 +14,10 @@ from pathlib import Path
 
 import pandas as pd
 
-from tradingagent.adapters.data.dukascopy_downloader import download_dukascopy_m1
+from tradingagent.adapters.data.dukascopy_downloader import (
+    DownloadResult,
+    download_dukascopy_m1,
+)
 from tradingagent.adapters.data.history import load_history, resample_ohlc, save_candles
 from tradingagent.adapters.data.yahoo_provider import (
     _MAX_DAYS,
@@ -33,6 +36,7 @@ from tradingagent.utils.timeutils import drop_forming_candle, ensure_utc
 YAHOO_SEED_DAYS = 60
 STAGING_SUFFIX = "_15m.csv"
 BASIS_SUFFIX = "_basis.json"
+M1_SUFFIX = "_m1.csv"
 
 
 def fetch_yahoo_window(
@@ -139,6 +143,11 @@ def _staging_path(data_dir: Path, symbol: str) -> Path:
 
 def _basis_path(data_dir: Path, symbol: str) -> Path:
     return Path(data_dir) / "history" / f"{symbol}{BASIS_SUFFIX}"
+
+
+def _m1_path(data_dir: Path, symbol: str) -> Path:
+    """The Dukascopy M1 resume artifact: staged next to the 15m file."""
+    return Path(data_dir) / "history" / f"{symbol}{M1_SUFFIX}"
 
 
 def _archive_span_days(archive: CandleArchive, symbol: str, timeframe: str) -> int:
@@ -264,7 +273,8 @@ def download_history(
     data_dir: Path,
     get: HttpGet = default_get,
     symbol_map: dict[str, str] | None = None,
-    download: Callable[[str, datetime, datetime], pd.DataFrame] = download_dukascopy_m1,
+    max_minutes: float | None = None,
+    download: Callable[..., DownloadResult] = download_dukascopy_m1,
 ) -> str:
     """Download deep Dukascopy history for `symbol`, stage it as 15m, and persist the basis.
 
@@ -273,6 +283,11 @@ def download_history(
     columns are dropped and the prices are NOT shifted by the basis offset. The seeder
     applies the persisted offset later to put Dukascopy on Yahoo's mid scale.
 
+    The M1 resume artifact lives next to the 15m staging file (see `_m1_path`), so a
+    partial download can resume from where it stopped. A partial result (some hours
+    fetched, some failed) stages what it got and does not raise; only a completely
+    empty Dukascopy result raises `DataUnavailableError`.
+
     Returns a human-readable summary line.
     """
     spec = default_spec(symbol)
@@ -280,14 +295,25 @@ def download_history(
     end = ensure_utc(now)
     start = end - timedelta(days=days)
 
-    # Fetch Yahoo and convert Dukascopy to plain columns BEFORE anything is
-    # written to disk. The invariant becomes "a staging file never exists
-    # without a persisted basis file": a failed Yahoo fetch leaves nothing
-    # behind.
+    # Fetch Yahoo BEFORE anything is written to disk. The invariant becomes
+    # "a staging file never exists without a persisted basis file": a failed
+    # Yahoo fetch leaves nothing behind.
     yahoo = fetch_yahoo_window(
         symbol, "15m", YAHOO_SEED_DAYS, get=get, symbol_map=symbol_map, end=now
     )
-    m1 = download(duk_symbol, start, end)
+
+    # The M1 resume artifact lives next to the other staged files for the
+    # symbol, following the same naming convention as _staging_path / _basis_path.
+    m1_dest = _m1_path(data_dir, symbol)
+
+    result: DownloadResult = download(
+        duk_symbol,
+        start,
+        end,
+        dest=m1_dest,
+        max_minutes=max_minutes,
+    )
+    m1 = result.frame
     if m1.empty:
         raise DataUnavailableError(f"Dukascopy returned no bars for {duk_symbol}")
     m15 = resample_ohlc(m1, "15m")
@@ -315,8 +341,14 @@ def download_history(
     first = renamed.index.min()
     last = renamed.index.max()
     pips = price_to_pips(spec, offset)
+
+    # Summary line states the truth: hours fetched, hours empty, hours failed,
+    # and whether the download completed (partial = re-run to continue).
+    complete_tag = "" if result.complete else " - re-run to continue"
     return (
         f"{symbol}: wrote {len(renamed)} 15m bars "
         f"({first.date()} -> {last.date()}) to {staging.name}; "
-        f"basis offset {offset:+.5f} ({pips:+.2f} pips) added to the Dukascopy bid series"
+        f"basis offset {offset:+.5f} ({pips:+.2f} pips) added to the Dukascopy bid series; "
+        f"{result.hours_fetched} hours fetched, {result.hours_empty} empty, "
+        f"{result.hours_failed} failed{complete_tag}"
     )

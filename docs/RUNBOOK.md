@@ -77,6 +77,12 @@ downloads the deep Dukascopy 15m history and stages it in `data/history/` so the
 it into the archive. M1 is not stored — the staged file is 15m, and M1 is only the in-memory
 aggregation step.
 
+The download is **resumable**: Dukascopy throttles hard on bursts of hourly requests, so a partial
+run is expected under throttling. Failed hours leave a visible gap in the archive (never a silently
+missing bar) and the resume artifact under `data/history/` remembers which hours were already
+fetched. **Re-run the Bootstrap Archive (or `tradingagent download-history`) until it reports a
+complete download.** Each run picks up where the previous one stopped.
+
 ### Step 6. Run the 24x7 Signal Worker workflow
 
 From the Actions tab run **24x7 Signal Worker**. It:
@@ -241,6 +247,7 @@ demotion.
 | `[ADMIN] ... HTTP 401` / `apikey is invalid` | wrong/expired key | create a new key/token |
 | `daily request budget exhausted` | Twelve Data free cap reached | wait for the next UTC day or use fallback / fewer symbols |
 | `Yahoo returned HTTP 429` | Yahoo throttled you | wait, add a fallback source |
+| `Dukascopy returned HTTP 429` / download stops after a few hours | Dukascopy throttled the deep-history download | expected — the download is resumable, re-run `Bootstrap Archive` or `tradingagent download-history` until it reports complete |
 | No Telegram messages | token/chat id wrong, or repo not running | `/status`; check the Actions run log |
 | The chain stopped | handoff or watchdog failed | re-dispatch the worker by hand from the Actions tab |
 | The worker fails in a couple of minutes, again and again | a startup step failed (install, seed, selftest) — the `handoff` job dispatches the successor even after a failure, so the chain retries in a tight loop | **Actions → 24x7 Signal Worker → Disable workflow** (stop the loop), open the failed run's log, fix the cause, then re-enable and dispatch the worker by hand |

@@ -1,0 +1,450 @@
+"""Unit tests for the Dukascopy downloader (no network).
+
+The fetch is driven through monkeypatched ``urlopen`` / ``_fetch_hour`` so no
+test touches the network. Failed hours leave a visible gap in the archive --
+they are counted as failed, never mistaken for an empty hour.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+import pandas as pd
+import pytest
+
+from tradingagent.adapters.data.dukascopy_downloader import (
+    REQUEST_PAUSE_SECONDS,
+    DownloadResult,
+    HourResult,
+    _covered_hours,
+    _empty_frame,
+    _fetch_bi5,
+    _fetch_hour,
+    _is_closed_hour,
+    _write_atomic,
+    download_dukascopy_m1,
+)
+
+SYMBOL = "EURUSD"
+
+FIXED_START = datetime(2024, 1, 1, 0, 0, tzinfo=UTC)
+FIXED_END = datetime(2024, 1, 2, 0, 0, tzinfo=UTC)
+
+# Fake .bi5 bytes: tests stub _fetch_hour rather than parse real bytes.
+BYTES = b"some-bi5-bytes"
+
+
+# ---------------------------------------------------------------------------
+# fakes for urllib.request.urlopen
+# ---------------------------------------------------------------------------
+
+
+class _FakeHTTPError(HTTPError):
+    def __init__(self, code: int) -> None:
+        self.code = code
+        super().__init__("http://example.com/", code, "boom", None, None)
+
+
+def _install_urlopen(monkeypatch: pytest.MonkeyPatch, responses: list) -> None:
+    """Replace urlopen so each call returns the next response or raises it."""
+    responses = list(responses)
+
+    class _Resp:
+        def __init__(self, data: bytes) -> None:
+            self._data = data
+
+        def read(self) -> bytes:
+            return self._data
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a) -> None:
+            return None
+
+    def fake_open(url, timeout=30):
+        if not responses:
+            raise _FakeHTTPError(404)
+        item = responses.pop(0)
+        responses.append(item)  # keep returning the same response so a stubbed
+        # failure repeats for every attempt (the test controls the list length).
+        if isinstance(item, Exception):
+            raise item
+        return _Resp(item)
+
+    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader.urlopen", fake_open)
+
+
+# ---------------------------------------------------------------------------
+# _fetch_hour / _fetch_bi5 behaviour
+# ---------------------------------------------------------------------------
+
+
+def test_fetch_hour_retries_429_then_200(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 429 on the first attempt and a 200 on the second: downloaded, one retry, no exception."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+
+    _install_urlopen(monkeypatch, [_FakeHTTPError(429), BYTES])
+
+    result = _fetch_hour(SYMBOL, FIXED_START)
+
+    assert result.data == BYTES
+    assert result.failed is False
+    assert sleeps == [2.0]  # backoff wait before attempt 2
+
+
+def test_fetch_hour_always_429_is_failed_not_raised(monkeypatch: pytest.MonkeyPatch) -> None:
+    """429 on every attempt -> counted as failed, no exception escapes."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+
+    _install_urlopen(monkeypatch, [_FakeHTTPError(429)] * 5)
+
+    result = _fetch_hour(SYMBOL, FIXED_START)
+
+    assert result.data is None
+    assert result.failed is True
+    assert sleeps == [2.0, 4.0, 8.0, 16.0, 32.0]
+
+
+def test_fetch_hour_urlerror_is_failed_not_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A URLError/timeout on every attempt -> counted as failed, not "no data"."""
+    from urllib.error import URLError
+
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+
+    _install_urlopen(monkeypatch, [URLError("timeout")] * 5)
+
+    result = _fetch_hour(SYMBOL, FIXED_START)
+
+    assert result.data is None
+    assert result.failed is True
+
+
+def test_fetch_hour_404_is_empty_not_failed_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 404 -> the hour is empty, not failed, and not retried."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+
+    _install_urlopen(monkeypatch, [_FakeHTTPError(404)])
+
+    result = _fetch_hour(SYMBOL, FIXED_START)
+
+    assert result.data is None
+    assert result.failed is False
+    assert sleeps == []  # not retried
+
+
+def test_backoff_sequence_is_2_4_8_16_32(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The backoff sequence is exactly 2, 4, 8, 16, 32 (sleep injected)."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+
+    _install_urlopen(monkeypatch, [_FakeHTTPError(429)] * 5)
+
+    _fetch_hour(SYMBOL, FIXED_START)
+
+    assert sleeps == [2.0, 4.0, 8.0, 16.0, 32.0]
+
+
+# ---------------------------------------------------------------------------
+# _fetch_bi5 keeps its bytes | None seam
+# ---------------------------------------------------------------------------
+
+
+def test_fetch_bi5_returns_bytes_on_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    with patch(
+        "tradingagent.adapters.data.dukascopy_downloader._fetch_hour",
+        return_value=HourResult(data=BYTES, failed=False),
+    ):
+        assert _fetch_bi5(SYMBOL, FIXED_START) == BYTES
+
+
+def test_fetch_bi5_returns_none_on_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    with patch(
+        "tradingagent.adapters.data.dukascopy_downloader._fetch_hour",
+        return_value=HourResult(data=None, failed=False),
+    ):
+        assert _fetch_bi5(SYMBOL, FIXED_START) is None
+
+
+def test_fetch_bi5_returns_none_on_failed_hour(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    with patch(
+        "tradingagent.adapters.data.dukascopy_downloader._fetch_hour",
+        return_value=HourResult(data=None, failed=True),
+    ):
+        assert _fetch_bi5(SYMBOL, FIXED_START) is None
+
+
+# ---------------------------------------------------------------------------
+# weekend skipping predicate
+# ---------------------------------------------------------------------------
+
+
+def test_is_closed_hour_skips_saturday() -> None:
+    sat = datetime(2024, 1, 6, 10, 0, tzinfo=UTC)
+    assert _is_closed_hour(sat) is True
+
+
+def test_is_closed_hour_skips_sunday_before_21_utc() -> None:
+    sun_early = datetime(2024, 1, 7, 10, 0, tzinfo=UTC)
+    assert _is_closed_hour(sun_early) is True
+
+
+def test_is_closed_hour_requests_sunday_after_21_utc() -> None:
+    sun_late = datetime(2024, 1, 7, 22, 0, tzinfo=UTC)
+    assert _is_closed_hour(sun_late) is False
+
+
+def test_is_closed_hour_weekday_requested() -> None:
+    tue = datetime(2024, 1, 2, 10, 0, tzinfo=UTC)
+    assert _is_closed_hour(tue) is False
+
+
+# ---------------------------------------------------------------------------
+# full download: pacing, resume, deadline, partial vs empty
+# ---------------------------------------------------------------------------
+
+
+def _stub_download(
+    monkeypatch: pytest.MonkeyPatch,
+    outcomes: dict[datetime, HourResult],
+    requested: list[datetime] | None = None,
+) -> None:
+    """Monkeypatch _fetch_hour, _parse_bi5 and _ticks_to_m1 so a download
+    produces a one-row M1 frame for every successful hour (no real network).
+
+    If `requested` is given, every fetch appends its hour to it.
+    """
+
+    def fake_fetch(
+        symbol: str, dt: datetime, deadline: datetime | None = None, **kwargs: object
+    ) -> HourResult:
+        if requested is not None:
+            requested.append(dt)
+        return outcomes.get(dt, HourResult(data=BYTES, failed=False))
+
+    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader._fetch_hour", fake_fetch)
+    monkeypatch.setattr(
+        "tradingagent.adapters.data.dukascopy_downloader._parse_bi5",
+        lambda data: [(0, 1.0, 1.0, 0.1, 0.1)],
+    )
+
+    def fake_ticks_to_m1(ticks, base_dt: datetime) -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "bid_open": [1.0],
+                "bid_high": [1.0],
+                "bid_low": [1.0],
+                "bid_close": [1.0],
+                "ask_open": [1.0],
+                "ask_high": [1.0],
+                "ask_low": [1.0],
+                "ask_close": [1.0],
+                "volume": [1.0],
+            },
+            index=pd.DatetimeIndex([base_dt], tz="UTC"),
+        )
+
+    monkeypatch.setattr(
+        "tradingagent.adapters.data.dukascopy_downloader._ticks_to_m1", fake_ticks_to_m1
+    )
+
+
+def test_download_fetches_each_hour_once_with_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each hour requested once, pause applied after each request except the last."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+    _stub_download(monkeypatch, {})
+
+    result = download_dukascopy_m1(
+        SYMBOL,
+        FIXED_START,
+        FIXED_END,
+        pause_seconds=REQUEST_PAUSE_SECONDS,
+    )
+
+    assert result.hours_fetched == 24
+    assert result.hours_empty == 0
+    assert result.hours_failed == 0
+    assert result.complete is True
+    # Pause after each of the first 23 requests, not after the 24th.
+    assert len(sleeps) == 23
+    assert all(s == REQUEST_PAUSE_SECONDS for s in sleeps)
+
+
+def test_download_continuation_after_failed_hour(monkeypatch: pytest.MonkeyPatch) -> None:
+    """429 on every attempt for one hour -> counted as failed, download continues."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+    fail_hour = FIXED_START + timedelta(hours=5)
+    outcomes = {fail_hour: HourResult(data=None, failed=True)}
+    _stub_download(monkeypatch, outcomes)
+
+    result = download_dukascopy_m1(
+        SYMBOL,
+        FIXED_START,
+        FIXED_END,
+        pause_seconds=0.0,
+    )
+
+    assert result.hours_failed == 1
+    assert result.hours_fetched == 23
+    assert result.complete is False
+    # The failed hour leaves a visible gap: no bar for that hour.
+    assert fail_hour not in result.frame.index
+
+
+def test_download_urlerror_not_mistaken_for_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A URLError that survives every retry is a failed hour, not "no data"."""
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    fail_hour = FIXED_START + timedelta(hours=3)
+    outcomes = {fail_hour: HourResult(data=None, failed=True)}
+    _stub_download(monkeypatch, outcomes)
+
+    result = download_dukascopy_m1(
+        SYMBOL,
+        FIXED_START,
+        FIXED_END,
+        pause_seconds=0.0,
+    )
+
+    assert result.hours_failed == 1
+    assert result.hours_empty == 0
+
+
+def test_download_404_hour_is_empty_not_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 404 hour is counted as empty, not failed, and not retried."""
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    empty_hour = FIXED_START + timedelta(hours=7)
+    outcomes = {empty_hour: HourResult(data=None, failed=False)}
+    _stub_download(monkeypatch, outcomes)
+
+    result = download_dukascopy_m1(
+        SYMBOL,
+        FIXED_START,
+        FIXED_END,
+        pause_seconds=0.0,
+    )
+
+    assert result.hours_empty == 1
+    assert result.hours_failed == 0
+    assert result.complete is True
+
+
+def test_download_skips_closed_hours_without_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Saturday hours and Sunday hours before 21:00 UTC are not requested at all."""
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    requested: list[datetime] = []
+    outcomes: dict[datetime, HourResult] = {}
+    _stub_download(monkeypatch, outcomes, requested)
+
+    # Sat 2024-01-06 through Mon 2024-01-08: Saturday + sun-before-21 are skipped.
+    start = datetime(2024, 1, 6, 0, 0, tzinfo=UTC)
+    end = datetime(2024, 1, 9, 0, 0, tzinfo=UTC)
+
+    result = download_dukascopy_m1(SYMBOL, start, end, pause_seconds=0.0)
+
+    sat = datetime(2024, 1, 6, tzinfo=UTC).date()
+    sun = datetime(2024, 1, 7, tzinfo=UTC).date()
+    assert all(dt.date() != sat for dt in requested)
+    assert all(dt.hour >= 21 for dt in requested if dt.date() == sun)
+    assert result.hours_empty > 0  # the skipped closed hours counted as empty
+
+
+def _seed_m1_file(dest: Path) -> None:
+    """Pre-seed an M1 file with hour 3 covered (5 minutes of bars)."""
+    seed_index = pd.DatetimeIndex(
+        [FIXED_START + timedelta(hours=3) + timedelta(minutes=m) for m in range(5)],
+        tz="UTC",
+    )
+    seed_frame = pd.DataFrame(
+        {
+            "bid_open": [1.0] * 5,
+            "bid_high": [1.0] * 5,
+            "bid_low": [1.0] * 5,
+            "bid_close": [1.0] * 5,
+            "ask_open": [1.0] * 5,
+            "ask_high": [1.0] * 5,
+            "ask_low": [1.0] * 5,
+            "ask_close": [1.0] * 5,
+            "volume": [1.0] * 5,
+        },
+        index=seed_index,
+    )
+    seed_frame.index.name = "time"
+    _write_atomic(dest, seed_frame)
+
+
+def test_resume_only_fetchs_missing_hours(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With an existing M1 file, only the missing hours are requested."""
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    dest = tmp_path / "EURUSD_m1.csv"
+    _seed_m1_file(dest)
+
+    requested: list[datetime] = []
+    _stub_download(monkeypatch, {}, requested)
+
+    result = download_dukascopy_m1(
+        SYMBOL,
+        FIXED_START,
+        FIXED_END,
+        dest=dest,
+        pause_seconds=0.0,
+    )
+
+    # Hour 3 already covered -> not re-requested; the other 23 hours requested.
+    assert FIXED_START + timedelta(hours=3) not in requested
+    assert len(requested) == 23
+    # Returned frame contains both the old hour-3 bars and the new bars, sorted.
+    assert len(result.frame) >= 5
+    assert result.hours_fetched == 23
+
+
+def test_deadline_stops_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deadline stops the download cleanly and returns what it has."""
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    _stub_download(monkeypatch, {})
+
+    result = download_dukascopy_m1(
+        SYMBOL,
+        FIXED_START,
+        FIXED_END,
+        pause_seconds=0.0,
+        max_minutes=0.0,  # deadline passes immediately
+    )
+
+    assert isinstance(result, DownloadResult)
+    assert result.complete is False
+
+
+def test_download_all_failed_returns_empty_frame(monkeypatch: pytest.MonkeyPatch) -> None:
+    """All hours failed -> empty frame but no exception raised."""
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    outcomes = {
+        FIXED_START + timedelta(hours=h): HourResult(data=None, failed=True) for h in range(24)
+    }
+    _stub_download(monkeypatch, outcomes)
+
+    result = download_dukascopy_m1(SYMBOL, FIXED_START, FIXED_END, pause_seconds=0.0)
+
+    assert result.frame.equals(_empty_frame())
+    assert result.hours_failed == 24
+    assert result.hours_fetched == 0
+
+
+def test_covered_hours_requires_at_least_one_minute() -> None:
+    """An hour counts as covered when the frame holds at least one minute inside it."""
+    frame = pd.DataFrame(
+        {"bid_open": [1.0]},
+        index=pd.DatetimeIndex([FIXED_START + timedelta(minutes=30)], tz="UTC"),
+    )
+    assert _covered_hours(frame) == {int(FIXED_START.timestamp() // 3600)}
