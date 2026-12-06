@@ -81,6 +81,71 @@ def _install_urlopen(monkeypatch: pytest.MonkeyPatch, responses: list) -> None:
 
 
 # ---------------------------------------------------------------------------
+# symbol validation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "../etc",
+        "EUR/USD",
+        "EUR USD",
+        "EURUSD?x=1",
+        "EURUSD#frag",
+        "EUR\nUSD",
+        "",
+        "EURUSD/../../x",
+        "EURUSD ",
+    ],
+)
+def test_download_rejects_a_symbol_that_is_not_a_url_segment(
+    bad: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The symbol is a path segment in TICK_URL.
+
+    A separator, a traversal sequence, a query string or a control character would
+    change the path that is requested; a control character makes `urlopen` raise a
+    ValueError, which is neither an OSError nor an HTTPException and so escapes every
+    retry handler. The symbol is rejected before a request is built."""
+    requested: list[str] = []
+
+    def fake_open(url, timeout=30):  # pragma: no cover - must never run
+        requested.append(url)
+        raise AssertionError("no request may be made for an invalid symbol")
+
+    # Installed so that a regression fails here, at once, instead of reaching the
+    # network and burning the retry backoff on a real request.
+    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader.urlopen", fake_open)
+
+    with pytest.raises(ValueError, match="invalid Dukascopy symbol"):
+        download_dukascopy_m1(
+            bad,
+            FIXED_START,
+            FIXED_END,
+            dest=None,
+            pause_seconds=0.0,
+        )
+    assert requested == []
+
+
+def test_download_accepts_a_well_formed_symbol(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The guard must not reject a real symbol: the download still runs."""
+    monkeypatch.setattr(
+        "tradingagent.adapters.data.dukascopy_downloader._fetch_hour",
+        lambda symbol, dt, **kwargs: HourResult(data=None, failed=False),
+    )
+    result = download_dukascopy_m1(
+        SYMBOL,
+        FIXED_START,
+        FIXED_END,
+        dest=None,
+        pause_seconds=0.0,
+    )
+    assert result.hours_failed == 0
+
+
+# ---------------------------------------------------------------------------
 # _fetch_hour / _fetch_bi5 behaviour
 # ---------------------------------------------------------------------------
 

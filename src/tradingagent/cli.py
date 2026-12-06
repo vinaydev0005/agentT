@@ -214,15 +214,21 @@ def _cmd_download_history(args: argparse.Namespace) -> int:
     config_dir = Path(args.config_dir)
     data_dir = Path(args.db).parent
     config = load_config(config_dir)
-    result = download_history(
-        args.symbol,
-        int(args.days),
-        datetime.now(UTC),
-        data_dir,
-        get=_http_get,
-        symbol_map=config.symbols.forex.symbol_map,
-        max_minutes=args.max_minutes,
-    )
+    try:
+        result = download_history(
+            args.symbol,
+            int(args.days),
+            datetime.now(UTC),
+            data_dir,
+            get=_http_get,
+            symbol_map=config.symbols.forex.symbol_map,
+            max_minutes=args.max_minutes,
+        )
+    except ValueError as exc:
+        # A mistyped symbol is an input error, not a crash: the symbol arrives from a
+        # free-text workflow input, so say what is wrong instead of printing a traceback.
+        print(f"Error: {exc}")
+        return 2
     print(result)
     # A partial download (failed hours or deadline cut short) must be visible
     # as a failure in the Actions UI: print the INCOMPLETE line and exit

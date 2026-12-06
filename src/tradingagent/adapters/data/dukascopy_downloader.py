@@ -13,6 +13,7 @@ from __future__ import annotations
 import http.client
 import lzma
 import os
+import re
 import struct
 import tempfile
 import time
@@ -42,6 +43,20 @@ _TRANSIENT_HTTP_CODES = (429, 500, 502, 503, 504)
 # Incrementally rewrite the resume artifact every N freshly fetched hours so
 # a download cut short by the deadline keeps everything it had.
 _FLUSH_EVERY_HOURS = 50
+
+# The Dukascopy symbol is a path segment in TICK_URL, so it must be a plain
+# uppercase alphanumeric code ("EURUSD", "XAUUSD"). Anything else - a separator,
+# a traversal sequence, a query string or a control character - would either
+# change the path that is requested or make `urlopen` raise a ValueError that
+# no retry handler catches (it is not an OSError and not an HTTPException).
+_DUKASCOPY_SYMBOL_RE = re.compile(r"[A-Z0-9]+")
+
+
+def _validate_dukascopy_symbol(symbol: str) -> str:
+    """Validate the Dukascopy symbol before it is formatted into a request URL."""
+    if not isinstance(symbol, str) or not _DUKASCOPY_SYMBOL_RE.fullmatch(symbol):
+        raise ValueError(f"invalid Dukascopy symbol {symbol!r}: expected [A-Z0-9]+")
+    return symbol
 
 
 @dataclass(frozen=True)
@@ -287,6 +302,10 @@ def _write_atomic(dest: Path, frame: pd.DataFrame) -> None:
     An interrupted write never corrupts the resume artifact: the temp file
     lives in the same directory as the destination so `os.replace` is a
     same-filesystem rename.
+
+    `mkstemp` creates the file with mode 0600 (`os.open(..., 0o600)`) and
+    `os.replace` preserves that mode, so the artifact is owner-only on POSIX.
+    It holds market data, never a credential.
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=dest.name + ".", suffix=".tmp")
@@ -334,6 +353,10 @@ def download_dukascopy_m1(
         raise ValueError("start and end must be timezone-aware (UTC)")
     if start >= end:
         raise ValueError("start must be before end")
+    # The symbol goes straight into the request URL, so it is validated here rather
+    # than trusted: a caller that skips the seed module's checks must not be able to
+    # steer the request path.
+    _validate_dukascopy_symbol(symbol)
 
     # Load any existing resume artifact so we can skip already-covered hours.
     existing_frame = _empty_frame()

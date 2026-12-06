@@ -129,6 +129,50 @@ def test_path_builders_reject_bad_symbol(tmp_path: Path) -> None:
     assert ".." not in str(p) and "/" not in p.name
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "../etc/passwd",
+        "EUR/..//USD",
+        "EUR USD",
+        "EUR_USD_X",
+        "EUR\nUSD",
+        "",
+        # The shaped ones: these carry the underscore, so the pre-fix code got past
+        # `default_spec` (which only checks that an underscore is present) and went
+        # on to build the Yahoo and Dukascopy request URLs from them.
+        "EUR_USD/../../x",
+        "EUR_USD?x=1",
+        "EUR_USD#frag",
+        "EUR_USD ",
+    ],
+)
+def test_download_history_rejects_a_bad_symbol_before_any_request(bad: str, tmp_path: Path) -> None:
+    """The symbol is used to build the Yahoo and Dukascopy request URLs, so it must be
+    rejected up front - not as a side effect of a path builder that happens to run
+    after the first request has already been sent."""
+    calls: list[str] = []
+
+    def get(url: str, headers) -> tuple[int, str]:  # pragma: no cover - must never run
+        calls.append("yahoo")
+        raise AssertionError("no request may be made for an invalid symbol")
+
+    def download(*args, **kwargs):  # pragma: no cover - must never run
+        calls.append("dukascopy")
+        raise AssertionError("no request may be made for an invalid symbol")
+
+    with pytest.raises(ValueError, match="invalid symbol"):
+        download_history(
+            bad,
+            days=1,
+            now=datetime(2024, 1, 3, tzinfo=UTC),
+            data_dir=tmp_path / "data",
+            get=get,
+            download=download,
+        )
+    assert calls == []
+
+
 def _yahoo_get(frame: pd.DataFrame, requests: list):
     def get(url: str, headers) -> tuple[int, str]:
         requests.append((url, dict(headers)))

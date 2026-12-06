@@ -330,6 +330,11 @@ def download_history(
 
     Returns a human-readable summary line.
     """
+    # Validate the symbol FIRST: it is used to build the request URLs (Yahoo and
+    # Dukascopy) as well as the on-disk paths, so it must be rejected before any
+    # request is made rather than as a side effect of a path builder that happens
+    # to run later.
+    _validate_symbol(symbol)
     spec = default_spec(symbol)
     duk_symbol = spec.base + spec.quote  # Dukascopy uses no underscore
     end = ensure_utc(now)
