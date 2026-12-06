@@ -124,8 +124,10 @@ alerts — that silence is the design, not a fault. It sends one message per tra
     [ADMIN] Shadow summary (7 Dec) — no signals.
 
 The summary is sent in the worker's shutdown phase, after the trading day rolls over at 17:00
-New York, so it arrives within a few hours of that. **A day with no signals still gets a summary**
-— that is the heartbeat that proves the agent is alive. The `[ADMIN]` prefix means it went to
+New York. The worker runs for up to 5 hours 40 minutes before it shuts down, so the summary
+arrives at the first shutdown after the rollover — expect it within about six hours of the
+rollover, not at 17:00 sharp. **A day with no signals still gets a summary** — that is the
+heartbeat that proves the agent is alive. The `[ADMIN]` prefix means it went to
 `TELEGRAM_ADMIN_CHAT_ID` (or to your own chat when that secret is not set).
 
 ## How the chain works
