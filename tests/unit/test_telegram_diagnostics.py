@@ -266,6 +266,110 @@ def test_foreign_chat_id_is_warned_and_not_handled(tmp_path: Path, caplog) -> No
     assert "99999" not in " ".join(messages), messages
 
 
+def test_malformed_update_does_not_stop_the_batch(tmp_path: Path, caplog) -> None:
+    """A bad update (no update_id) followed by a good /status: the good one is still handled."""
+    handled = []
+    bot = _commands(
+        token="T",
+        chat_id="99999",
+        handler=lambda command, args: handled.append(command) or "reply",
+        get=lambda url, headers: (
+            200,
+            json.dumps(
+                {
+                    "result": [
+                        {"message": {"date": NOW_TS, "chat": {"id": "99999"}, "text": "/noop"}},
+                        {
+                            "update_id": 5,
+                            "message": {
+                                "date": NOW_TS,
+                                "chat": {"id": "99999"},
+                                "text": "/status",
+                            },
+                        },
+                    ],
+                }
+            ),
+        ),
+        clock=FakeClock(datetime(2024, 1, 2, 10, 0, tzinfo=UTC)),
+    )
+    assert bot.poll() == 1
+    assert handled == ["status"]
+    messages = [rec.getMessage() for rec in caplog.records]
+    assert any("without a usable update_id" in m for m in messages), messages
+
+
+def test_poll_never_raises_on_null_chat(tmp_path: Path, caplog) -> None:
+    """An update whose message.chat is null must not raise."""
+    bot = _commands(
+        token="T",
+        chat_id="99999",
+        get=lambda url, headers: (
+            200,
+            json.dumps(
+                {
+                    "result": [
+                        {
+                            "update_id": 1,
+                            "message": {
+                                "date": NOW_TS,
+                                "chat": None,
+                                "text": "/status",
+                            },
+                        }
+                    ],
+                }
+            ),
+        ),
+        clock=FakeClock(datetime(2024, 1, 2, 10, 0, tzinfo=UTC)),
+    )
+    assert bot.poll() == 0
+
+
+def test_poll_never_raises_when_result_is_not_a_list(tmp_path: Path, caplog) -> None:
+    """A body whose result is a dict must not crash poll."""
+    bot = _commands(
+        token="T",
+        chat_id="99999",
+        get=lambda url, headers: (200, json.dumps({"result": {"a": 1}})),
+        clock=FakeClock(datetime(2024, 1, 2, 10, 0, tzinfo=UTC)),
+    )
+    assert bot.poll() == 0
+
+
+def test_offset_advances_past_a_bad_update(tmp_path: Path) -> None:
+    """After a bad update followed by a good one, the offset advances past the bad update."""
+    offset_path = tmp_path / "telegram_offset.txt"
+    bot = TelegramCommands(
+        "T",
+        "99999",
+        handler=lambda command, args: f"reply to {command}",
+        clock=FakeClock(datetime(2024, 1, 2, 10, 0, tzinfo=UTC)),
+        get=lambda url, headers: (
+            200,
+            json.dumps(
+                {
+                    "result": [
+                        {"message": {"date": NOW_TS, "chat": {"id": "99999"}, "text": "/noop"}},
+                        {
+                            "update_id": 9,
+                            "message": {
+                                "date": NOW_TS,
+                                "chat": {"id": "99999"},
+                                "text": "/status",
+                            },
+                        },
+                    ],
+                }
+            ),
+        ),
+        post=lambda url, payload: (200, "ok"),
+        offset_path=offset_path,
+    )
+    assert bot.poll() == 1
+    assert int(offset_path.read_text()) == 10  # 9 + 1: offset advanced past the bad update too
+
+
 def test_failed_reply_logs_status_and_does_not_raise(tmp_path: Path, caplog) -> None:
     bot = _commands(
         token="T",

@@ -112,30 +112,45 @@ class TelegramCommands:
         handled = 0
         now = self._clock.now().timestamp()
         for update in updates:
-            self._save_offset(int(update["update_id"]) + 1)
-            message = update.get("message") or {}
-            chat_id_seen = message.get("chat", {}).get("id")
-            if str(chat_id_seen) != self._chat_id:
-                self._warn(
-                    "foreign_chat",
-                    "telegram message from chat %s ignored: it did not come from "
-                    "the chat the agent is configured for "
-                    "(the configured chat id is never logged)",
-                    str(chat_id_seen),
-                )
-                continue  # not the owner: ignore silently
-            if now - float(message.get("date", 0)) > self._max_age:
-                continue
-            text = str(message.get("text", "")).strip()
-            if not text.startswith("/"):
-                continue
-            parts = text.split()
-            command = parts[0][1:].split("@")[0]
             try:
-                reply = self._handler(command, parts[1:])
-                self._reply(reply)
-            except Exception as exc:
-                logger.warning("command failed: %s", type(exc).__name__)
+                update_id = int(update["update_id"])
+            except (TypeError, ValueError, KeyError):
+                # A malformed update must not wedge the poll: skip it, but keep going so a
+                # later update still advances the offset past it.
+                self._warn(
+                    "poll",
+                    "telegram poll received an update without a usable update_id; ignored",
+                )
                 continue
-            handled += 1
+            self._save_offset(update_id + 1)
+            try:
+                message = update.get("message") or {}
+                chat_id_seen = (message.get("chat") or {}).get("id")
+                if str(chat_id_seen) != self._chat_id:
+                    self._warn(
+                        "foreign_chat",
+                        "telegram message from chat %s ignored: it did not come from "
+                        "the chat the agent is configured for "
+                        "(the configured chat id is never logged)",
+                        str(chat_id_seen),
+                    )
+                    continue  # not the owner: ignore silently
+                if now - float(message.get("date", 0)) > self._max_age:
+                    continue
+                text = str(message.get("text", "")).strip()
+                if not text.startswith("/"):
+                    continue
+                parts = text.split()
+                command = parts[0][1:].split("@")[0]
+                try:
+                    reply = self._handler(command, parts[1:])
+                    self._reply(reply)
+                except Exception as exc:
+                    logger.warning("command failed: %s", type(exc).__name__)
+                    continue
+                handled += 1
+            except Exception as exc:
+                # One malformed update must never stop the poll: the channel stays alive.
+                self._warn("poll", "telegram update ignored after an error: %s", type(exc).__name__)
+                continue
         return handled
