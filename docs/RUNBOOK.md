@@ -142,6 +142,15 @@ The Actions cache `state-v1-<run_id>-<attempt>` holds: the database, the overrid
 the models, the candle archive, the kill switch, and the learning markers. A handover preserves them
 — an `/approve` sent during the ~2-minute handover gap is not lost.
 
+The bootstrap keeps a **second, separate cache**, `state-bootstrap-v1-<run_id>-<attempt>`, holding only
+the staged history under `data/history/` (the 15m staging file, the M1 resume artifact, the basis
+offset). The two caches are deliberately kept apart — different key prefix *and* different path,
+because GitHub matches a restore by key prefix and computes the cache version from the path. If they
+shared a name, the worker could restore the bootstrap's staging-only cache instead of its own state,
+and would come back without the database, the overrides, the pending proposals or the kill switch.
+So the worker restores its state from `state-v1-`, and the staged history from
+`state-bootstrap-v1-`, in two separate steps.
+
 ## Run it on your own machine (optional — for development)
 
 Your laptop does not have to stay on; this path is only for iterating on the code.

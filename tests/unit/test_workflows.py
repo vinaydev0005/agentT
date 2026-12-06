@@ -71,8 +71,35 @@ def test_worker_has_cache_restore_and_save_steps() -> None:
     saves = [s for s in steps if s.get("uses") == "actions/cache/save@v4"]
     assert restores, "missing a cache/restore step"
     assert saves, "missing a cache/save step"
-    for step in restores + saves:
+    for step in saves:
         assert step["with"]["path"] == "data/"
+    # The state restore and the deep-history restore are separate steps on separate paths:
+    # the cache version is a hash of the path, so one restore cannot serve both.
+    paths = {step["with"]["path"] for step in restores}
+    assert paths == {"data/", "data/history/"}
+
+
+def _worker_state_restore(doc: dict) -> dict:
+    """The worker's own state cache - the one that carries the database and the overrides."""
+    for step in doc["jobs"]["worker"]["steps"]:
+        if step.get("uses") == "actions/cache/restore@v4" and step["with"]["path"] == "data/":
+            return step
+    raise AssertionError("worker.yml has no state cache restore step at data/")
+
+
+def _bootstrap_save_step(doc: dict) -> dict:
+    saves = [
+        s for s in doc["jobs"]["bootstrap"]["steps"] if s.get("uses") == "actions/cache/save@v4"
+    ]
+    assert saves, "bootstrap.yml is missing a cache/save step"
+    return saves[0]
+
+
+def _restore_prefixes(step: dict) -> list[str]:
+    """The restore-key prefixes of a restore step, as a list (YAML may give a block)."""
+    raw = step["with"].get("restore-keys", "")
+    lines = [str(part) for part in raw] if isinstance(raw, list) else str(raw).splitlines()
+    return [line.strip() for line in lines if line.strip()]
 
 
 def test_worker_cache_key_contains_run_id_and_attempt() -> None:
@@ -81,11 +108,8 @@ def test_worker_cache_key_contains_run_id_and_attempt() -> None:
     keys = [
         step["with"]["key"]
         for step in steps
-        if step.get("uses")
-        in {
-            "actions/cache/restore@v4",
-            "actions/cache/save@v4",
-        }
+        if step.get("uses") in {"actions/cache/restore@v4", "actions/cache/save@v4"}
+        and step["with"]["path"] == "data/"
     ]
     assert keys
     for key in keys:
@@ -105,10 +129,9 @@ def test_worker_restore_path_matches_its_save_path() -> None:
     never finds the cache, and the worker would start every handover with no state."""
     _, doc = load("worker")
     steps = doc["jobs"]["worker"]["steps"]
-    restores = [s for s in steps if s.get("uses") == "actions/cache/restore@v4"]
     saves = [s for s in steps if s.get("uses") == "actions/cache/save@v4"]
-    assert restores and saves
-    assert restores[0]["with"]["path"] == saves[0]["with"]["path"]
+    assert saves
+    assert _worker_state_restore(doc)["with"]["path"] == saves[0]["with"]["path"]
 
 
 def test_worker_handoff_needs_and_if() -> None:
@@ -261,12 +284,15 @@ def test_bootstrap_timeout_within_cap() -> None:
     assert doc["jobs"]["bootstrap"]["timeout-minutes"] <= 360
 
 
-def test_bootstrap_cache_key_starts_with_state_v1_bootstrap() -> None:
+def test_bootstrap_cache_key_starts_with_state_bootstrap_v1() -> None:
+    """The bootstrap owns its own key namespace. It must NOT start with ``state-v1-``:
+    the worker restores with ``restore-keys: state-v1-``, and restore-keys match by key
+    PREFIX, so a bootstrap cache stored under that prefix would be restored by the worker
+    in place of its own state cache."""
     _, doc = load("bootstrap")
-    save_step = [
-        s for s in doc["jobs"]["bootstrap"]["steps"] if s.get("uses") == "actions/cache/save@v4"
-    ][0]
-    assert save_step["with"]["key"].startswith("state-v1-bootstrap-")
+    key = _bootstrap_save_step(doc)["with"]["key"]
+    assert key.startswith("state-bootstrap-v1-")
+    assert not key.startswith("state-v1-")
 
 
 def test_bootstrap_cache_save_uses_if_always() -> None:
@@ -319,15 +345,86 @@ def test_bootstrap_restore_path_covers_the_history_directory() -> None:
     assert "data/history".startswith(path)
 
 
-def test_bootstrap_restore_key_starts_with_state_v1_bootstrap() -> None:
+def test_bootstrap_restore_key_starts_with_state_bootstrap_v1() -> None:
     _, doc = load("bootstrap")
-    assert _bootstrap_restore_step(doc)["with"]["key"].startswith("state-v1-bootstrap-")
+    assert _bootstrap_restore_step(doc)["with"]["key"].startswith("state-bootstrap-v1-")
 
 
 def test_bootstrap_restore_restore_keys_contains_bootstrap_prefix() -> None:
     _, doc = load("bootstrap")
     keys = _bootstrap_restore_step(doc)["with"]["restore-keys"]
-    assert "state-v1-bootstrap-" in keys
+    assert "state-bootstrap-v1-" in keys
+
+
+def test_the_bootstrap_does_not_fall_back_to_the_worker_namespace() -> None:
+    """The bootstrap must resume from its own cache only.
+
+    A ``state-v1-`` fallback would pull in the worker's state and then save it back under
+    the bootstrap's key - freezing a snapshot of the worker's database into every later
+    handover, and rolling the worker back to it."""
+    _, doc = load("bootstrap")
+    prefixes = _restore_prefixes(_bootstrap_restore_step(doc))
+    assert prefixes == ["state-bootstrap-v1-"]
+
+
+def test_the_bootstrap_never_saves_the_worker_state() -> None:
+    """The bootstrap cache holds the staging chain only.
+
+    If it saved ``data/`` it would carry a copy of the worker's database, overrides,
+    proposals and kill switch - so a worker restoring that cache would come back without
+    them."""
+    _, doc = load("bootstrap")
+    path = str(_bootstrap_save_step(doc)["with"]["path"]).rstrip("/")
+    assert path != "data"
+    assert path.startswith("data/history")
+
+
+def test_the_bootstrap_cache_cannot_replace_the_worker_state() -> None:
+    """Two independent guards, because either one alone would be enough to break a
+    handover: the cache version is a hash of the path, and restore-keys match by prefix."""
+    _, worker = load("worker")
+    _, bootstrap = load("bootstrap")
+    bootstrap_save = _bootstrap_save_step(bootstrap)
+    state_restore = _worker_state_restore(worker)
+    # 1. A different path is a different cache version: the bootstrap cache is invisible to
+    #    the worker's state restore.
+    assert bootstrap_save["with"]["path"] != state_restore["with"]["path"]
+    # 2. A different key namespace means the prefixes would not match either.
+    for prefix in _restore_prefixes(state_restore):
+        assert not bootstrap_save["with"]["key"].startswith(prefix)
+
+
+def test_the_worker_still_receives_the_bootstrap_history() -> None:
+    """The deep history is the whole point of the bootstrap.
+
+    The worker must restore the staging at exactly the path the bootstrap SAVED it under -
+    the cache version is a hash of that path - or the 365-day Dukascopy history never
+    reaches the archive."""
+    _, worker = load("worker")
+    _, bootstrap = load("bootstrap")
+    bootstrap_save = _bootstrap_save_step(bootstrap)
+    bootstrap_prefix = bootstrap_save["with"]["key"].split("${{")[0]
+    staging = [
+        step
+        for step in worker["jobs"]["worker"]["steps"]
+        if step.get("uses") == "actions/cache/restore@v4"
+        and step["with"]["path"] == bootstrap_save["with"]["path"]
+    ]
+    assert staging, "the worker cannot reach the bootstrap's cache: the path does not match"
+    assert any(bootstrap_prefix.startswith(prefix) for prefix in _restore_prefixes(staging[0]))
+
+
+def test_the_worker_restores_the_staging_before_it_seeds() -> None:
+    """The staging has to be in place before the seeder merges it into the archive."""
+    _, doc = load("worker")
+    steps = doc["jobs"]["worker"]["steps"]
+    staging_index = next(
+        i
+        for i, s in enumerate(steps)
+        if s.get("uses") == "actions/cache/restore@v4" and s["with"]["path"] == "data/history/"
+    )
+    seed_index = next(i for i, s in enumerate(steps) if "tradingagent seed" in s.get("run", ""))
+    assert staging_index < seed_index
 
 
 def test_bootstrap_restores_the_previous_progress_before_the_download() -> None:

@@ -43,6 +43,17 @@ jobs:
           path: data/
           key: state-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: state-v1-
+      - name: Restore the deep-history staging
+        uses: actions/cache/restore@v4
+        with:
+          # A separate step, at the path the bootstrap SAVED under: the cache version is a
+          # hash of the path, so this is the only way to reach the bootstrap's cache. It
+          # restores the staged history alone; the state cache above keeps its own key
+          # namespace, so neither cache can ever be mistaken for the other.
+          path: data/history/
+          key: state-bootstrap-v1-staging
+          restore-keys: |
+            state-bootstrap-v1-
       - name: Seed the archive
         run: |
           python -m tradingagent seed --config-dir config --db data/agent.db --min-days 45

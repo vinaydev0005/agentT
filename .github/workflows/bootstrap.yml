@@ -29,11 +29,14 @@ jobs:
       - name: Restore the previous progress
         uses: actions/cache/restore@v4
         with:
-          path: data/
-          key: state-v1-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}
+          # Path and key are BOTH disjoint from the worker's cache. The Actions cache version
+          # is a hash of the path, and restore-keys match by key prefix, so a shared path or a
+          # shared prefix would let the worker restore this cache - which holds staging files
+          # only - instead of its own state (database, overrides, proposals, kill switch).
+          path: data/history/
+          key: state-bootstrap-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            state-v1-bootstrap-
-            state-v1-
+            state-bootstrap-v1-
       - name: Download the deep history
         env:
           SYMBOL: ${{ inputs.symbol }}
@@ -45,5 +48,7 @@ jobs:
         if: always()
         uses: actions/cache/save@v4
         with:
-          path: data/
-          key: state-v1-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}
+          # Only the staging chain is saved - never the worker's state. The worker restores
+          # this cache with its own restore step (worker.yml) and merges it into the archive.
+          path: data/history/
+          key: state-bootstrap-v1-${{ github.run_id }}-${{ github.run_attempt }}
