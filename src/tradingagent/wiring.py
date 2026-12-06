@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import Callable, Mapping
@@ -279,13 +280,36 @@ def build_live(
             market, env, clock, calendar=calendar, http_get=http_get, state_dir=data_dir
         )
 
+    token, chat = env.get("TELEGRAM_BOT_TOKEN", ""), env.get("TELEGRAM_CHAT_ID", "")
     if notifier is None:
-        token, chat = env.get("TELEGRAM_BOT_TOKEN", ""), env.get("TELEGRAM_CHAT_ID", "")
         notifier = (
             TelegramNotifier(token, chat, env.get("TELEGRAM_ADMIN_CHAT_ID") or None, post=http_post)
             if token and chat
             else ConsoleNotifier()
         )
+
+    # Say plainly at startup when Telegram is off, once (not per poll). Name only the
+    # variable(s) that are actually missing so the operator knows which secret to fix.
+    missing = [
+        name
+        for name, value in (
+            ("TELEGRAM_BOT_TOKEN", token),
+            ("TELEGRAM_CHAT_ID", chat),
+        )
+        if not value
+    ]
+    if missing:
+        logger.warning(
+            "Telegram remote control is DISABLED: %s not set in the environment. "
+            "Commands sent to the bot will not be answered and signals will not be sent.",
+            " / ".join(missing),
+        )
+        if isinstance(notifier, ConsoleNotifier):
+            logger.warning(
+                "Telegram administrative alerts are going to the console instead of Telegram: "
+                "%s not set in the environment.",
+                " / ".join(missing),
+            )
 
     filters = FilterChain(
         [
@@ -329,6 +353,31 @@ def build_live(
         registry=registry,
     )
 
+    # One-shot health check: only when the listener exists (both secrets present), and before
+    # the command handler is built so the /status reply can reflect the result.
+    telegram_status: str | None = None
+    if token and chat:
+        try:
+            status, body = http_get(f"https://api.telegram.org/bot{token}/getMe", {})
+        except Exception as exc:  # best-effort: never block startup, never leak the URL
+            logger.warning("Telegram health check failed: %s", type(exc).__name__)
+            telegram_status = f"FAILED ({type(exc).__name__})"
+        else:
+            if status == 200:
+                try:
+                    payload = json.loads(body)
+                    result = payload.get("result") if isinstance(payload, dict) else None
+                    username = result.get("username", "?") if isinstance(result, dict) else "?"
+                except Exception:  # any answer shape is still a successful token check
+                    username = "?"
+                logger.info("Telegram remote control is active (bot @%s)", username)
+                telegram_status = f"OK (@{username})"
+            else:
+                logger.warning(
+                    "Telegram health check failed: HTTP %s — the bot token looks wrong", status
+                )
+                telegram_status = f"FAILED (HTTP {status})"
+
     handler = CommandHandler(
         deps.store,
         overrides,
@@ -336,8 +385,8 @@ def build_live(
         kill_flag,
         clock,
         configured_modes={name: cfg.mode for name, cfg in config.strategies.items()},
+        telegram_status=telegram_status,
     )
-    token, chat = env.get("TELEGRAM_BOT_TOKEN", ""), env.get("TELEGRAM_CHAT_ID", "")
     listener = (
         TelegramCommands(
             token,

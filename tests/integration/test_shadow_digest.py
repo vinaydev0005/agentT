@@ -124,5 +124,9 @@ def test_a_day_the_worker_missed_is_digested_when_it_comes_back(tmp_path: Path) 
     check_daily_digest(deps)  # the worker runs on 18 Nov
     deps.clock.set(datetime(2024, 11, 21, 12, 0, tzinfo=UTC))  # type: ignore[attr-defined]
     assert check_daily_digest(deps) is True
-    assert len(notifier.admin_messages) == 1
-    assert "Shadow summary (18 Nov)" in notifier.admin_messages[0]
+    # One message per missed trading day: Nov 18 (held a signal), Nov 19 and Nov 20
+    # (zero-signal heartbeats) — a deliberate, spec-driven change to this test.
+    assert len(notifier.admin_messages) == 3
+    assert notifier.admin_messages[0].startswith("Shadow summary (18 Nov)")
+    assert notifier.admin_messages[1].startswith("Shadow summary (19 Nov)")
+    assert notifier.admin_messages[2].startswith("Shadow summary (20 Nov)")

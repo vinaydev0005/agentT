@@ -32,13 +32,15 @@ def shadow_signals_of(deps: Deps, day: date) -> list[Signal]:
 
 
 def send_digest(deps: Deps, day: date) -> bool:
-    """Send the shadow digest of one trading day. Returns whether a message went out."""
-    signals = shadow_signals_of(deps, day)
-    if not signals:
-        return False
+    """Send the shadow digest of one trading day. Returns whether a message went out.
+
+    Goes out for every trading day, zero-signal days included: a silent bot looks broken,
+    so the heartbeat is the daily summary (spec §6.6). The formatter already renders the
+    zero-signal case as "Shadow summary (...) — no signals." which is an acceptable heartbeat.
+    """
     outcomes = {outcome.signal_id: outcome for outcome in deps.store.get_outcomes()}
     try:
-        deps.notify.send_admin(format_shadow_digest(signals, outcomes, day))
+        deps.notify.send_admin(format_shadow_digest(shadow_signals_of(deps, day), outcomes, day))
     except Exception:  # a failed digest must never stop the pipeline
         logger.exception("shadow digest failed")
         return False
@@ -58,8 +60,13 @@ def check_daily_digest(deps: Deps, state: DigestState | None = None) -> bool:
     today = fx_trading_day(deps.clock.now())
     last = tracker.last_day
     if last is None:
+        # First run: the agent was not watching yesterday, so it must not emit an empty
+        # heartbeat for it. Send yesterday's digest only if it genuinely holds shadow
+        # signals (the digest-state file may have been lost); otherwise mark silently.
         yesterday = today - timedelta(days=1)
-        sent = send_digest(deps, yesterday)
+        sent = False
+        if shadow_signals_of(deps, yesterday):
+            sent = send_digest(deps, yesterday)
         tracker.mark(yesterday)
         return sent
     day = last + timedelta(days=1)

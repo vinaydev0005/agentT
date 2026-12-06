@@ -42,10 +42,12 @@ class CommandHandler:
         kill_flag: Path,
         clock: Clock,
         configured_modes: Mapping[str, str] | None = None,
+        telegram_status: str | None = None,
     ) -> None:
         self._store, self._overrides, self._proposals = store, overrides, proposals
         self._flag, self._clock = kill_flag, clock
         self._configured_modes = dict(configured_modes or {})
+        self._telegram_status = telegram_status
 
     def handle(self, command: str, args: list[str]) -> str:
         action = {
@@ -85,12 +87,17 @@ class CommandHandler:
         modes_map = self._overrides._load().get("modes", {})
         modes = ", ".join(f"{k}={v}" for k, v in sorted(modes_map.items())) or "none"
         pending = len(self._proposals.items(PENDING))
+        if self._telegram_status is None:
+            telegram_line = "Telegram: DISABLED (no token/chat id in the environment)"
+        else:
+            telegram_line = f"Telegram: {self._telegram_status}"
         return (
             f"Signals paused: {'YES' if self._flag.exists() else 'no'}\n"
             f"Open signals: {state.open_signals}\n"
             f"Today: {state.realized_r_today:+.2f}R, loss streak {state.consecutive_losses}\n"
             f"Learning demotions: {demoted}\nBlocked segments: {blocked}\n"
-            f"Modes: {modes}\nML filter: {model_text}\nProposals waiting: {pending}"
+            f"Modes: {modes}\nML filter: {model_text}\nProposals waiting: {pending}\n"
+            f"{telegram_line}"
         )
 
     def _report(self, args: list[str]) -> str:
