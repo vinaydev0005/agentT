@@ -151,6 +151,34 @@ def test_health_check_does_not_raise_when_transport_raises(tmp_path: Path, caplo
     assert setup is not None  # startup completed despite the transport failure
 
 
+def test_health_check_survives_a_json_body_that_is_not_an_object(tmp_path: Path, caplog) -> None:
+    """A 200 with a body that is not a JSON object must not crash the startup."""
+
+    caplog.set_level(logging.INFO)
+
+    def get(url, headers):
+        return 200, "[]"
+
+    setup, _ = _build(tmp_path, _make_env(tmp_path, token="t", chat="1"), http_get=get)
+    assert setup is not None
+    messages = [rec.getMessage() for rec in caplog.records]
+    assert any("Telegram remote control is active" in m for m in messages), messages
+
+
+def test_health_check_body_without_result_key(tmp_path: Path, caplog) -> None:
+    """A 200 with valid JSON but no ``result`` key must not crash and still reads active."""
+
+    caplog.set_level(logging.INFO)
+
+    def get(url, headers):
+        return 200, '{"ok": true}'
+
+    setup, _ = _build(tmp_path, _make_env(tmp_path, token="t", chat="1"), http_get=get)
+    assert setup is not None
+    messages = [rec.getMessage() for rec in caplog.records]
+    assert any("Telegram remote control is active" in m for m in messages), messages
+
+
 # ---------------------------------------------------------------------------
 # 7-11. TelegramCommands: rate limits, foreign chat, failed reply
 # ---------------------------------------------------------------------------

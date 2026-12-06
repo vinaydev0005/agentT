@@ -59,6 +59,18 @@ Optional:
 `mask_secrets` / `_SENSITIVE_KEYS` mask them and they never leak between tests or the global process
 environment.
 
+### Step 3a. (Optional) Check the token without racing the agent
+
+Two URLs, no extra tooling:
+
+    https://api.telegram.org/bot<TOKEN>/getMe              -> {"ok":true,"result":{"username":"..."}}
+    https://api.telegram.org/bot<TOKEN>/getUpdates?limit=1  -> result[0].message.chat.id
+
+Use `getMe` to test the **token** — it never consumes anything. Use `getUpdates` only to read
+your **chat id**, and only while the agent is not running: the agent polls `getUpdates` itself, so
+a message you send can be consumed by the agent before you read it. The `chat.id` in the response
+is what goes into the `TELEGRAM_CHAT_ID` secret.
+
 ### Step 4. (Optional) Set up healthchecks.io
 
 Create a monitor at healthchecks.io (free: 20 monitors, email alerts). Then:
@@ -104,6 +116,17 @@ The chain self-dispatches every ~6 hours. It never waits on a cron.
 Send `/status` in Telegram. You should see the agent's state. From Telegram you can also send
 `/report`, `/pause`, `/resume`, `/proposals`, `/approve <id>`, `/reject <id>`, `/live on
 <strategy>` and `/live on <strategy> force`.
+
+**What you should receive.** While every strategy is in shadow mode the agent sends no trade
+alerts — that silence is the design, not a fault. It sends one message per trading day:
+
+    [ADMIN] Shadow summary (6 Dec) — 3 signals, win 67%, avg +0.21R, total +0.6R
+    [ADMIN] Shadow summary (7 Dec) — no signals.
+
+The summary is sent in the worker's shutdown phase, after the trading day rolls over at 17:00
+New York, so it arrives within a few hours of that. **A day with no signals still gets a summary**
+— that is the heartbeat that proves the agent is alive. The `[ADMIN]` prefix means it went to
+`TELEGRAM_ADMIN_CHAT_ID` (or to your own chat when that secret is not set).
 
 ## How the chain works
 
@@ -249,7 +272,7 @@ demotion.
 | `daily request budget exhausted` | Twelve Data free cap reached | wait for the next UTC day or use fallback / fewer symbols |
 | `Yahoo returned HTTP 429` | Yahoo throttled you | wait, add a fallback source |
 | `Dukascopy returned HTTP 429` / download stops after a few hours | Dukascopy throttled the deep-history download | expected — the download is resumable, re-run `Bootstrap Archive` or `tradingagent download-history` until it reports complete |
-| No Telegram messages | token/chat id wrong, or repo not running | `/status`; check the Actions run log |
+| No Telegram messages | token/chat id wrong, or repo not running | open the worker run's log and grep `Telegram remote control`: `DISABLED` names the secret that is missing, `active (bot @...)` means the token is good, `HTTP 401` means the token is wrong, `telegram message from chat ... ignored` means the chat id does not match. Then send `/status` |
 | The chain stopped | handoff or watchdog failed | re-dispatch the worker by hand from the Actions tab |
 | The worker fails in a couple of minutes, again and again | a startup step failed (install, seed, selftest) — the `handoff` job dispatches the successor even after a failure, so the chain retries in a tight loop | **Actions → 24x7 Signal Worker → Disable workflow** (stop the loop), open the failed run's log, fix the cause, then re-enable and dispatch the worker by hand |
 | The cache save failed | Actions cache error | ≤1 cycle of signals lost — it is reported, not hidden; keep going |

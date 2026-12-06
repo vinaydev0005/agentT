@@ -54,7 +54,7 @@ def secret_values(env: Mapping[str, str]) -> list[str]:
     """The values of the credential keys, so they can be redacted out of a log line.
 
     Empty values are skipped: redacting "" would insert the mask between every character
-    of the message. Identifier keys (chat ids) are excluded: they are not stressed, and their
+    of the message. Identifier keys (chat ids) are excluded: they are not secrets, and their
     plain-number values would otherwise corrupt unrelated log text.
     """
     return [v for k, v in env.items() if k in _SECRET_KEYS and v]
