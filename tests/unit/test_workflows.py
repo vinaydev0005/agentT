@@ -268,6 +268,58 @@ def test_bootstrap_cache_save_uses_if_always() -> None:
     assert save_step.get("if") == "always()"
 
 
+def _bootstrap_steps(doc: dict) -> list[dict]:
+    return doc["jobs"]["bootstrap"]["steps"]
+
+
+def _bootstrap_restore_step(doc: dict) -> dict:
+    restores = [s for s in _bootstrap_steps(doc) if s.get("uses") == "actions/cache/restore@v4"]
+    assert restores, "bootstrap.yml is missing a cache/restore step"
+    return restores[0]
+
+
+def _bootstrap_download_step_index(doc: dict) -> int:
+    for index, step in enumerate(_bootstrap_steps(doc)):
+        if "download-history" in step.get("run", ""):
+            return index
+    raise AssertionError("bootstrap.yml has no download-history step")
+
+
+def test_bootstrap_has_cache_restore_step() -> None:
+    _, doc = load("bootstrap")
+    _bootstrap_restore_step(doc)
+
+
+def test_bootstrap_restore_path_covers_data_history() -> None:
+    _, doc = load("bootstrap")
+    assert _bootstrap_restore_step(doc)["with"]["path"] == "data/history/"
+
+
+def test_bootstrap_restore_key_starts_with_state_v1_bootstrap() -> None:
+    _, doc = load("bootstrap")
+    assert _bootstrap_restore_step(doc)["with"]["key"].startswith("state-v1-bootstrap-")
+
+
+def test_bootstrap_restore_restore_keys_contains_bootstrap_prefix() -> None:
+    _, doc = load("bootstrap")
+    keys = _bootstrap_restore_step(doc)["with"]["restore-keys"]
+    assert "state-v1-bootstrap-" in keys
+
+
+def test_bootstrap_restores_the_previous_progress_before_the_download() -> None:
+    """The restore step must run before the downloader, otherwise the resumed M1 file
+    is restored only after the run has already restarted from hour zero and the defect
+    stays in place."""
+    _, doc = load("bootstrap")
+    restore_index = next(
+        i
+        for i, s in enumerate(_bootstrap_steps(doc))
+        if s.get("uses") == "actions/cache/restore@v4"
+    )
+    download_index = _bootstrap_download_step_index(doc)
+    assert restore_index < download_index
+
+
 # ---------------- file-level guards ----------------
 
 

@@ -26,6 +26,14 @@ jobs:
           python-version: "3.12"
       - name: Install deps
         run: pip install -e ".[dev]"
+      - name: Restore the previous progress
+        uses: actions/cache/restore@v4
+        with:
+          path: data/history/
+          key: state-v1-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            state-v1-bootstrap-
+            state-v1-
       - name: Download the deep history
         env:
           SYMBOL: ${{ inputs.symbol }}
