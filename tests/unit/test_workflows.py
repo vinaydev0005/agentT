@@ -100,6 +100,17 @@ def test_worker_cache_save_uses_if_always() -> None:
     assert saves[0].get("if") == "always()"
 
 
+def test_worker_restore_path_matches_its_save_path() -> None:
+    """The cache version is a hash of the path: a restore at a different path than the save
+    never finds the cache, and the worker would start every handover with no state."""
+    _, doc = load("worker")
+    steps = doc["jobs"]["worker"]["steps"]
+    restores = [s for s in steps if s.get("uses") == "actions/cache/restore@v4"]
+    saves = [s for s in steps if s.get("uses") == "actions/cache/save@v4"]
+    assert restores and saves
+    assert restores[0]["with"]["path"] == saves[0]["with"]["path"]
+
+
 def test_worker_handoff_needs_and_if() -> None:
     _, doc = load("worker")
     handoff = doc["jobs"]["handoff"]
@@ -290,9 +301,22 @@ def test_bootstrap_has_cache_restore_step() -> None:
     _bootstrap_restore_step(doc)
 
 
-def test_bootstrap_restore_path_covers_data_history() -> None:
+def test_bootstrap_restore_path_matches_the_save_path() -> None:
+    """The cache version is a hash of the path, so a restore at a different path than the
+    save never finds the cache: the download would restart from hour zero on every run."""
     _, doc = load("bootstrap")
-    assert _bootstrap_restore_step(doc)["with"]["path"] == "data/history/"
+    steps = _bootstrap_steps(doc)
+    restore = _bootstrap_restore_step(doc)
+    saves = [s for s in steps if s.get("uses") == "actions/cache/save@v4"]
+    assert saves, "bootstrap.yml is missing a cache/save step"
+    assert restore["with"]["path"] == saves[0]["with"]["path"]
+
+
+def test_bootstrap_restore_path_covers_the_history_directory() -> None:
+    """The M1 resume artifact lives in data/history/, so the restored path must contain it."""
+    _, doc = load("bootstrap")
+    path = str(_bootstrap_restore_step(doc)["with"]["path"]).rstrip("/")
+    assert "data/history".startswith(path)
 
 
 def test_bootstrap_restore_key_starts_with_state_v1_bootstrap() -> None:

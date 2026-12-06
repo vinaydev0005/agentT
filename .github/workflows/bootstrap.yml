@@ -29,7 +29,7 @@ jobs:
       - name: Restore the previous progress
         uses: actions/cache/restore@v4
         with:
-          path: data/history/
+          path: data/
           key: state-v1-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             state-v1-bootstrap-
