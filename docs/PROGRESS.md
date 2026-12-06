@@ -56,6 +56,30 @@ reasoning is written down here so that overrule is possible.
 was needed for any of them. They stay recorded here so that a later reader can see why each
 finding was disposed of rather than just that it was.
 
+## A second security review — the two findings and their dispositions
+
+A later background review raised two further items against the shipped code (`1083caf`). This
+one was **not** a clean bill of health: one finding was partly valid and was fixed, the other was
+a false positive and was not.
+
+| Finding | Disposition | Evidence |
+|---------|-------------|----------|
+| The `symbol` argument reaches the request URL unvalidated | **PARTLY VALID → FIXED** | Path traversal *on disk* was already blocked (`_m1_path` / `_staging_path` / `_basis_path` all call `_validate_symbol`). But `download_history` reached `default_spec(symbol)` and the Yahoo request **before** any validation ran, and `default_spec` only checks that an underscore is *present* — so a symbol whose quote half carried a relative-path segment passed it and went on to build a request URL. `download_dukascopy_m1` never validated the symbol it formats into `TICK_URL` at all. Fixed at the earliest point: `seed.download_history` now calls `_validate_symbol(symbol)` as its **first** statement; `dukascopy_downloader` gained `_validate_dukascopy_symbol` (`[A-Z0-9]+`), called as the first statement of `download_dukascopy_m1`; `cli._cmd_download_history` turns the `ValueError` into `Error: <message>` with exit code 2 instead of a traceback. |
+| "insecure file permissions on credential writes" | **FALSE POSITIVE** | The file is created by `tempfile.mkstemp`, and `tempfile._mkstemp_inner` does `fd = os.open(file, flags, 0o600)`, so it is owner-only on POSIX; `os.replace` preserves that mode. (A probe reading `0o666` sees only Windows, which does not implement POSIX mode bits.) The path carries the **M1 market-data resume artifact** — candles, not a credential — and `mkstemp`'s 0600 already covers the case where it were. The guarantee is now written into `_write_atomic`'s docstring so the finding is not raised again. |
+
+One more consequence of the same gap is worth naming: a control character in the symbol made
+`urlopen` raise a `ValueError`, which is neither an `OSError` nor an `HTTPException` and so
+escaped **every** retry handler in the downloader.
+
+The fix was verified the hard way: the new tests were run against the pre-fix sources
+(`logs/check_prefix_src.py` restores the tree afterwards). **19 assertions fail without the
+fix and 0 fail with it** — including the shaped-injection case, which in the pre-fix code
+provably reached the Yahoo request. A test-hygiene fix was needed first: the downloader test
+defined a fake `urlopen` but never installed it, so against pre-fix code it hit the *real*
+network and hung on the retry backoff; it now installs the fake, so a regression fails in
+milliseconds instead of reaching the network. Gates on `1083caf`: `pytest` 732 passed, `ruff
+check` clean, `ruff format --check` clean, `mypy --strict src` clean.
+
 ## The weekend-gap defect — found and fixed before deployment
 
 The live worker fetches the last 500 candles per symbol and validated the **whole frame** before
