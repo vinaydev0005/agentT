@@ -56,6 +56,24 @@ from tradingagent.utils.timeutils import drop_forming_candle, timeframe_to_timed
 logger = logging.getLogger(__name__)
 
 
+# Cache of already-alerted HTF data problems to avoid Telegram spam.
+# Key: (symbol, timeframe, problem_string) -> last_alert_time
+_HTF_ALERT_CACHE: dict[tuple[str, str, str], datetime] = {}
+
+
+def _maybe_alert_htf_problem(d: Deps, symbol: str, timeframe: str, problems: list[str]) -> None:
+    """Send admin alert for HTF data problem only once per unique problem."""
+    key = (symbol, timeframe, "; ".join(problems))
+    now = d.clock.now()
+    last = _HTF_ALERT_CACHE.get(key)
+    # Alert if never seen, or if it's been more than 1 hour since the last alert
+    if last is None or (now - last).total_seconds() > 3600:
+        detail = f"{timeframe} data unusable: {problems}"
+        d.bus.publish(ComponentError(at=now, component="data_provider", detail=detail))
+        _admin(d, f"{symbol} {detail}")
+        _HTF_ALERT_CACHE[key] = now
+
+
 @dataclass(frozen=True, slots=True)
 class ActiveStrategy:
     strategy: Strategy
@@ -354,11 +372,7 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
             if htf_tf not in htf_cache:
                 frame, htf_problems = _fetch_closed(d, event.symbol, htf_tf, event.at)
                 if frame is None or htf_problems:
-                    detail = f"{htf_tf} data unusable: {htf_problems}"
-                    d.bus.publish(
-                        ComponentError(at=event.at, component="data_provider", detail=detail)
-                    )
-                    _admin(d, f"{event.symbol} {detail}")
+                    _maybe_alert_htf_problem(d, event.symbol, htf_tf, htf_problems)
                     frame = None
                 htf_cache[htf_tf] = frame
             htf = htf_cache[htf_tf]
