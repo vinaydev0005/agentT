@@ -77,9 +77,7 @@ def _install_urlopen(monkeypatch: pytest.MonkeyPatch, responses: list) -> None:
             raise item
         return _Resp(item)
 
-    monkeypatch.setattr(
-        "tradingagent.adapters.data.dukascopy_downloader.urlopen", fake_open
-    )
+    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader.urlopen", fake_open)
 
 
 # ---------------------------------------------------------------------------
@@ -118,9 +116,7 @@ def test_download_rejects_a_symbol_that_is_not_a_url_segment(
 
     # Installed so that a regression fails here, at once, instead of reaching the
     # network and burning the retry backoff on a real request.
-    monkeypatch.setattr(
-        "tradingagent.adapters.data.dukascopy_downloader.urlopen", fake_open
-    )
+    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader.urlopen", fake_open)
 
     with pytest.raises(ValueError, match="invalid Dukascopy symbol"):
         download_dukascopy_m1(
@@ -365,9 +361,7 @@ def _stub_download(
             requested.append(dt)
         return outcomes.get(dt, HourResult(data=BYTES, failed=False))
 
-    monkeypatch.setattr(
-        "tradingagent.adapters.data.dukascopy_downloader._fetch_hour", fake_fetch
-    )
+    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader._fetch_hour", fake_fetch)
     monkeypatch.setattr(
         "tradingagent.adapters.data.dukascopy_downloader._parse_bi5",
         lambda data: [(0, 1.0, 1.0, 0.1, 0.1)],
@@ -494,18 +488,14 @@ def test_download_undecodable_payload_is_failed_hour(
         data = b"corrupt" if dt == fail_hour else BYTES
         return HourResult(data=data, failed=False)
 
-    monkeypatch.setattr(
-        "tradingagent.adapters.data.dukascopy_downloader._fetch_hour", fake_fetch
-    )
+    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader._fetch_hour", fake_fetch)
 
     def fake_parse(data):
         if data == b"corrupt":
             raise lzma.LZMAError("corrupt")
         return [(0, 1.0, 1.0, 0.1, 0.1)]
 
-    monkeypatch.setattr(
-        "tradingagent.adapters.data.dukascopy_downloader._parse_bi5", fake_parse
-    )
+    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader._parse_bi5", fake_parse)
 
     def fake_ticks_to_m1(ticks, base_dt: datetime) -> pd.DataFrame:
         return pd.DataFrame(
@@ -586,9 +576,7 @@ def _seed_m1_file(dest: Path) -> None:
     _write_atomic(dest, seed_frame)
 
 
-def test_resume_only_fetchs_missing_hours(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_resume_only_fetchs_missing_hours(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """With an existing M1 file, only the missing hours are requested."""
     monkeypatch.setattr("time.sleep", lambda s: None)
     dest = tmp_path / "EURUSD_m1.csv"
@@ -636,8 +624,7 @@ def test_download_all_failed_returns_empty_frame(
     """All hours failed -> empty frame but no exception raised."""
     monkeypatch.setattr("time.sleep", lambda s: None)
     outcomes = {
-        FIXED_START + timedelta(hours=h): HourResult(data=None, failed=True)
-        for h in range(24)
+        FIXED_START + timedelta(hours=h): HourResult(data=None, failed=True) for h in range(24)
     }
     _stub_download(monkeypatch, outcomes)
 
@@ -651,9 +638,7 @@ def test_download_all_failed_returns_empty_frame(
 def _seed_old_m1_file(dest: Path) -> None:
     """Pre-seed an M1 file whose bars are 30 days outside the requested range."""
     stale = FIXED_START + timedelta(days=30)
-    seed_index = pd.DatetimeIndex(
-        [stale + timedelta(minutes=m) for m in range(5)], tz="UTC"
-    )
+    seed_index = pd.DatetimeIndex([stale + timedelta(minutes=m) for m in range(5)], tz="UTC")
     seed_frame = pd.DataFrame(
         {
             "bid_open": [1.0] * 5,
@@ -672,9 +657,7 @@ def _seed_old_m1_file(dest: Path) -> None:
     _write_atomic(dest, seed_frame)
 
 
-def test_drifted_resume_artifact_is_not_trusted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+def test_drifted_resume_artifact_is_not_trusted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """A resume artifact whose data lies outside [start, end) is discarded so
     no hour is wrongly skipped -- every hour gets re-requested instead."""
     monkeypatch.setattr("time.sleep", lambda s: None)
