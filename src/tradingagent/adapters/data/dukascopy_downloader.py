@@ -181,7 +181,9 @@ def _fetch_bi5(
     exhausted (failed hour). Callers that need to distinguish those two cases
     should use :func:`_fetch_hour` instead, which returns an ``HourResult``.
     """
-    return _fetch_hour(symbol, dt, retries=retries, backoff_seconds=backoff_seconds).data
+    return _fetch_hour(
+        symbol, dt, retries=retries, backoff_seconds=backoff_seconds
+    ).data
 
 
 def _parse_bi5(data: bytes) -> list[tuple[int, float, float, float, float]]:
@@ -297,7 +299,9 @@ def _covered_hours(frame: pd.DataFrame) -> set[int]:
     if frame.empty:
         return set()
     index = cast(pd.DatetimeIndex, frame.index)
-    seconds = index.tz_convert("UTC").tz_localize(None).astype("datetime64[s]").view("int64")
+    seconds = (
+        index.tz_convert("UTC").tz_localize(None).astype("datetime64[s]").view("int64")
+    )
     return set((seconds // 3600).tolist())
 
 
@@ -313,7 +317,9 @@ def _write_atomic(dest: Path, frame: pd.DataFrame) -> None:
     It holds market data, never a credential.
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=dest.name + ".", suffix=".tmp")
+    fd, tmp_name = tempfile.mkstemp(
+        dir=dest.parent, prefix=dest.name + ".", suffix=".tmp"
+    )
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as tmp:
             frame.to_csv(tmp, index_label="time")
@@ -374,10 +380,10 @@ def download_dukascopy_m1(
             existing_frame = _empty_frame()
 
     # Validate the resume artifact: it must overlap the requested [start, end)
-# range. A stale/corrupted artifact from a different bootstrap run (e.g. a
-# cache restored from the wrong attempt) would mark hours as "covered" that
-# are actually outside this run's range, causing them to be skipped instead of
-# fetched -- the "many empty hours, few fetched" failure pattern.
+    # range. A stale/corrupted artifact from a different bootstrap run (e.g. a
+    # cache restored from the wrong attempt) would mark hours as "covered" that
+    # are actually outside this run's range, causing them to be skipped instead of
+    # fetched -- the "many empty hours, few fetched" failure pattern.
     if not existing_frame.empty:
         idx = existing_frame.index
         artifact_earliest = idx[0]
@@ -451,7 +457,11 @@ def download_dukascopy_m1(
 
         # Periodic incremental + atomic write so a deadline-cut download
         # keeps everything it had.
-        if dest is not None and fetched_since_flush >= _FLUSH_EVERY_HOURS and all_frames:
+        if (
+            dest is not None
+            and fetched_since_flush >= _FLUSH_EVERY_HOURS
+            and all_frames
+        ):
             merged = pd.concat(all_frames).sort_index()
             merged = merged[~merged.index.duplicated(keep="last")]
             _write_atomic(dest, merged)
@@ -478,7 +488,13 @@ def download_dukascopy_m1(
         result_frame = result_frame[~result_frame.index.duplicated(keep="last")]
         result_frame.index.name = "time"
 
-    complete = hours_failed == 0 and (deadline is None or time_left_seconds() > 0)
+    # `complete` means we walked the whole [start, end) range -- we didn't stop
+# early because of the deadline. Failed hours leave visible gaps (tracked in
+# hours_failed and reported in the summary line) but don't make a full-range
+# run incomplete: Dukascopy's free tier returns occasional 429/5xx/timeout on
+# single hours, and requiring zero failures would make the bootstrap never
+# complete.
+    complete = deadline is None or time_left_seconds() > 0
 
     # Write the final resume artifact (or create it) atomically.
     if dest is not None and not result_frame.empty:

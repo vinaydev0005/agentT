@@ -77,7 +77,9 @@ def _install_urlopen(monkeypatch: pytest.MonkeyPatch, responses: list) -> None:
             raise item
         return _Resp(item)
 
-    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader.urlopen", fake_open)
+    monkeypatch.setattr(
+        "tradingagent.adapters.data.dukascopy_downloader.urlopen", fake_open
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -116,7 +118,9 @@ def test_download_rejects_a_symbol_that_is_not_a_url_segment(
 
     # Installed so that a regression fails here, at once, instead of reaching the
     # network and burning the retry backoff on a real request.
-    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader.urlopen", fake_open)
+    monkeypatch.setattr(
+        "tradingagent.adapters.data.dukascopy_downloader.urlopen", fake_open
+    )
 
     with pytest.raises(ValueError, match="invalid Dukascopy symbol"):
         download_dukascopy_m1(
@@ -164,7 +168,9 @@ def test_fetch_hour_retries_429_then_200(monkeypatch: pytest.MonkeyPatch) -> Non
     assert sleeps == [2.0]  # backoff wait before attempt 2
 
 
-def test_fetch_hour_always_429_is_failed_not_raised(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fetch_hour_always_429_is_failed_not_raised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """429 on every attempt -> counted as failed, no exception escapes."""
     sleeps: list[float] = []
     monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
@@ -178,7 +184,9 @@ def test_fetch_hour_always_429_is_failed_not_raised(monkeypatch: pytest.MonkeyPa
     assert sleeps == [2.0, 4.0, 8.0, 16.0, 32.0]
 
 
-def test_fetch_hour_urlerror_is_failed_not_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fetch_hour_urlerror_is_failed_not_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A URLError/timeout on every attempt -> counted as failed, not "no data"."""
     from urllib.error import URLError
 
@@ -206,7 +214,9 @@ def test_fetch_hour_timeout_error_is_transient(monkeypatch: pytest.MonkeyPatch) 
     assert sleeps == [2.0, 4.0, 8.0, 16.0, 32.0]
 
 
-def test_fetch_hour_socket_timeout_is_transient(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fetch_hour_socket_timeout_is_transient(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """socket.timeout (an OSError) is retried then counted as failed."""
     sleeps: list[float] = []
     monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
@@ -218,7 +228,9 @@ def test_fetch_hour_socket_timeout_is_transient(monkeypatch: pytest.MonkeyPatch)
     assert result.failed is True
 
 
-def test_fetch_hour_http_exception_is_transient(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fetch_hour_http_exception_is_transient(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """http.client.HTTPException (e.g. IncompleteRead) is retried then failed."""
     sleeps: list[float] = []
     monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
@@ -230,7 +242,9 @@ def test_fetch_hour_http_exception_is_transient(monkeypatch: pytest.MonkeyPatch)
     assert result.failed is True
 
 
-def test_fetch_hour_403_is_failed_without_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fetch_hour_403_is_failed_without_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Any non-404/non-transient status (e.g. 403) -> failed hour, no retry, no escape."""
     sleeps: list[float] = []
     monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
@@ -243,7 +257,9 @@ def test_fetch_hour_403_is_failed_without_retry(monkeypatch: pytest.MonkeyPatch)
     assert sleeps == []  # not retried
 
 
-def test_fetch_hour_404_is_empty_not_failed_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fetch_hour_404_is_empty_not_failed_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A 404 -> the hour is empty, not failed, and not retried."""
     sleeps: list[float] = []
     monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
@@ -349,7 +365,9 @@ def _stub_download(
             requested.append(dt)
         return outcomes.get(dt, HourResult(data=BYTES, failed=False))
 
-    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader._fetch_hour", fake_fetch)
+    monkeypatch.setattr(
+        "tradingagent.adapters.data.dukascopy_downloader._fetch_hour", fake_fetch
+    )
     monkeypatch.setattr(
         "tradingagent.adapters.data.dukascopy_downloader._parse_bi5",
         lambda data: [(0, 1.0, 1.0, 0.1, 0.1)],
@@ -376,7 +394,9 @@ def _stub_download(
     )
 
 
-def test_download_fetches_each_hour_once_with_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_download_fetches_each_hour_once_with_pause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Each hour requested once, pause applied after each request except the last."""
     sleeps: list[float] = []
     monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
@@ -398,7 +418,9 @@ def test_download_fetches_each_hour_once_with_pause(monkeypatch: pytest.MonkeyPa
     assert all(s == REQUEST_PAUSE_SECONDS for s in sleeps)
 
 
-def test_download_continuation_after_failed_hour(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_download_continuation_after_failed_hour(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """429 on every attempt for one hour -> counted as failed, download continues."""
     sleeps: list[float] = []
     monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
@@ -415,12 +437,14 @@ def test_download_continuation_after_failed_hour(monkeypatch: pytest.MonkeyPatch
 
     assert result.hours_failed == 1
     assert result.hours_fetched == 23
-    assert result.complete is False
+    assert result.complete is True  # full range walked; one failed hour leaves a gap
     # The failed hour leaves a visible gap: no bar for that hour.
     assert fail_hour not in result.frame.index
 
 
-def test_download_urlerror_not_mistaken_for_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_download_urlerror_not_mistaken_for_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A URLError that survives every retry is a failed hour, not "no data"."""
     monkeypatch.setattr("time.sleep", lambda s: None)
     fail_hour = FIXED_START + timedelta(hours=3)
@@ -457,7 +481,9 @@ def test_download_404_hour_is_empty_not_failed(monkeypatch: pytest.MonkeyPatch) 
     assert result.complete is True
 
 
-def test_download_undecodable_payload_is_failed_hour(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_download_undecodable_payload_is_failed_hour(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """F1: a payload that _parse_bi5 cannot decode (LZMAError) -> failed hour,
     not an empty hour, download continues, hour never marked covered."""
     monkeypatch.setattr("time.sleep", lambda s: None)
@@ -468,14 +494,18 @@ def test_download_undecodable_payload_is_failed_hour(monkeypatch: pytest.MonkeyP
         data = b"corrupt" if dt == fail_hour else BYTES
         return HourResult(data=data, failed=False)
 
-    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader._fetch_hour", fake_fetch)
+    monkeypatch.setattr(
+        "tradingagent.adapters.data.dukascopy_downloader._fetch_hour", fake_fetch
+    )
 
     def fake_parse(data):
         if data == b"corrupt":
             raise lzma.LZMAError("corrupt")
         return [(0, 1.0, 1.0, 0.1, 0.1)]
 
-    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader._parse_bi5", fake_parse)
+    monkeypatch.setattr(
+        "tradingagent.adapters.data.dukascopy_downloader._parse_bi5", fake_parse
+    )
 
     def fake_ticks_to_m1(ticks, base_dt: datetime) -> pd.DataFrame:
         return pd.DataFrame(
@@ -506,11 +536,13 @@ def test_download_undecodable_payload_is_failed_hour(monkeypatch: pytest.MonkeyP
 
     assert result.hours_failed == 1
     assert result.hours_fetched == 23
-    assert result.complete is False
+    assert result.complete is True  # full range walked; failed hour leaves a gap
     assert fail_hour not in result.frame.index
 
 
-def test_download_skips_closed_hours_without_request(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_download_skips_closed_hours_without_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Saturday hours and Sunday hours before 21:00 UTC are not requested at all."""
     monkeypatch.setattr("time.sleep", lambda s: None)
     requested: list[datetime] = []
@@ -554,7 +586,9 @@ def _seed_m1_file(dest: Path) -> None:
     _write_atomic(dest, seed_frame)
 
 
-def test_resume_only_fetchs_missing_hours(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_resume_only_fetchs_missing_hours(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """With an existing M1 file, only the missing hours are requested."""
     monkeypatch.setattr("time.sleep", lambda s: None)
     dest = tmp_path / "EURUSD_m1.csv"
@@ -596,11 +630,14 @@ def test_deadline_stops_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.complete is False
 
 
-def test_download_all_failed_returns_empty_frame(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_download_all_failed_returns_empty_frame(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """All hours failed -> empty frame but no exception raised."""
     monkeypatch.setattr("time.sleep", lambda s: None)
     outcomes = {
-        FIXED_START + timedelta(hours=h): HourResult(data=None, failed=True) for h in range(24)
+        FIXED_START + timedelta(hours=h): HourResult(data=None, failed=True)
+        for h in range(24)
     }
     _stub_download(monkeypatch, outcomes)
 
@@ -614,7 +651,9 @@ def test_download_all_failed_returns_empty_frame(monkeypatch: pytest.MonkeyPatch
 def _seed_old_m1_file(dest: Path) -> None:
     """Pre-seed an M1 file whose bars are 30 days outside the requested range."""
     stale = FIXED_START + timedelta(days=30)
-    seed_index = pd.DatetimeIndex([stale + timedelta(minutes=m) for m in range(5)], tz="UTC")
+    seed_index = pd.DatetimeIndex(
+        [stale + timedelta(minutes=m) for m in range(5)], tz="UTC"
+    )
     seed_frame = pd.DataFrame(
         {
             "bid_open": [1.0] * 5,
@@ -633,7 +672,9 @@ def _seed_old_m1_file(dest: Path) -> None:
     _write_atomic(dest, seed_frame)
 
 
-def test_drifted_resume_artifact_is_not_trusted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_drifted_resume_artifact_is_not_trusted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
     """A resume artifact whose data lies outside [start, end) is discarded so
     no hour is wrongly skipped -- every hour gets re-requested instead."""
     monkeypatch.setattr("time.sleep", lambda s: None)
