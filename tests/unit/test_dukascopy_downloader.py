@@ -611,6 +611,52 @@ def test_download_all_failed_returns_empty_frame(monkeypatch: pytest.MonkeyPatch
     assert result.hours_fetched == 0
 
 
+def _seed_old_m1_file(dest: Path) -> None:
+    """Pre-seed an M1 file whose bars are 30 days outside the requested range."""
+    stale = FIXED_START + timedelta(days=30)
+    seed_index = pd.DatetimeIndex([stale + timedelta(minutes=m) for m in range(5)], tz="UTC")
+    seed_frame = pd.DataFrame(
+        {
+            "bid_open": [1.0] * 5,
+            "bid_high": [1.0] * 5,
+            "bid_low": [1.0] * 5,
+            "bid_close": [1.0] * 5,
+            "ask_open": [1.0] * 5,
+            "ask_high": [1.0] * 5,
+            "ask_low": [1.0] * 5,
+            "ask_close": [1.0] * 5,
+            "volume": [1.0] * 5,
+        },
+        index=seed_index,
+    )
+    seed_frame.index.name = "time"
+    _write_atomic(dest, seed_frame)
+
+
+def test_drifted_resume_artifact_is_not_trusted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A resume artifact whose data lies outside [start, end) is discarded so
+    no hour is wrongly skipped -- every hour gets re-requested instead."""
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    dest = tmp_path / "EURUSD_m1.csv"
+    _seed_old_m1_file(dest)
+
+    requested: list[datetime] = []
+    _stub_download(monkeypatch, {}, requested)
+
+    result = download_dukascopy_m1(
+        SYMBOL,
+        FIXED_START,
+        FIXED_END,
+        dest=dest,
+        pause_seconds=0.0,
+    )
+
+    # All 24 hours requested (none considered covered from the stale artifact).
+    assert len(requested) == 24
+    assert result.hours_fetched == 24
+    assert result.hours_failed == 0
+
+
 def test_covered_hours_requires_at_least_one_minute() -> None:
     """An hour counts as covered when the frame holds at least one minute inside it."""
     frame = pd.DataFrame(

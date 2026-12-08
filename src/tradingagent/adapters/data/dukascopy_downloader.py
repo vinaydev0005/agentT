@@ -44,6 +44,11 @@ _TRANSIENT_HTTP_CODES = (429, 500, 502, 503, 504)
 # a download cut short by the deadline keeps everything it had.
 _FLUSH_EVERY_HOURS = 50
 
+# Maximum date drift: if the resume artifact's newest/oldest bar is more than
+# this many days outside the requested [start, end) range, the artifact is
+# considered stale/corrupted and discarded.
+_MAX_DATE_DRIFT_DAYS = 7
+
 # The Dukascopy symbol is a path segment in TICK_URL, so it must be a plain
 # uppercase alphanumeric code ("EURUSD", "XAUUSD"). Anything else - a separator,
 # a traversal sequence, a query string or a control character - would either
@@ -367,7 +372,26 @@ def download_dukascopy_m1(
             existing_frame = load_candles(dest)
         except Exception:  # unreadable resume artifact: start fresh
             existing_frame = _empty_frame()
-    covered = _covered_hours(existing_frame)
+
+    # Validate the resume artifact: it must overlap the requested [start, end)
+# range. A stale/corrupted artifact from a different bootstrap run (e.g. a
+# cache restored from the wrong attempt) would mark hours as "covered" that
+# are actually outside this run's range, causing them to be skipped instead of
+# fetched -- the "many empty hours, few fetched" failure pattern.
+    if not existing_frame.empty:
+        idx = existing_frame.index
+        artifact_earliest = idx[0]
+        artifact_latest = idx[-1]
+        drift_start = (start - artifact_latest).days
+        drift_end = (artifact_earliest - end).days
+        # artifact_latest is the newest bar; if it's older than start - 7d, the
+        # artifact is stale. artifact_earliest is the oldest bar; if it's newer
+        # than end + 7d, the artifact is from a future/unrelated run.
+        if drift_start > _MAX_DATE_DRIFT_DAYS or drift_end > _MAX_DATE_DRIFT_DAYS:
+            existing_frame = _empty_frame()
+        covered = _covered_hours(existing_frame)
+    else:
+        covered = set()
 
     all_frames: list[pd.DataFrame] = []
     if not existing_frame.empty:
