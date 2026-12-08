@@ -6,11 +6,11 @@ snapshot. Rules that need market data (ATR) do not live here - see `risk/limits.
 
 from __future__ import annotations
 
+_EPS = 1e-9  # float noise must not reject a signal that sits exactly on a limit
+
 from tradingagent.domain.models import PortfolioState, RiskDecision, Signal
 from tradingagent.risk.state import currency_exposure
 from tradingagent.utils.timeutils import timeframe_to_timedelta
-
-_EPS = 1e-9  # float noise must not reject a signal that sits exactly on a limit
 
 
 class MinRiskReward:
@@ -137,3 +137,21 @@ class MaxCurrencyExposure:
                     f"{currency} net exposure {net:.2f}% of equity (max {self.max_pct:.2f}%)",
                 )
         return RiskDecision.approve()
+
+
+# Volatility-adjusted sizing - additive upgrade, not part of the default risk chain.
+from tradingagent.risk.rules.volatility_sizing import (  # noqa: E402
+    VolatilityPositionSizer,
+    VolatilitySizingRule,
+)
+
+__all__ = [
+    "MinRiskReward",
+    "MaxOpenSignals",
+    "DailyLossLimit",
+    "ConsecutiveLossPause",
+    "CooldownCandles",
+    "MaxCurrencyExposure",
+    "VolatilityPositionSizer",
+    "VolatilitySizingRule",
+]

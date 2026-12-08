@@ -15,6 +15,7 @@ from collections.abc import Sequence
 import pandas as pd
 
 from tradingagent.domain.models import Side, Signal, StrategyContext
+from tradingagent.ports.regime import Regime
 from tradingagent.fx.pips import default_spec, price_to_pips
 from tradingagent.indicators.core import atr, ema, rsi
 from tradingagent.strategies.registry import register_strategy
@@ -114,6 +115,9 @@ class TrendPullback:
             and ctx.active_sessions is not None
             and not set(self.sessions) & ctx.active_sessions
         ):
+            return []
+        # Regime gate: avoid trend-following in volatile/choppy markets.
+        if ctx.regime is not None and ctx.regime in (Regime.VOLATILE, Regime.QUIET):
             return []
         trend = self._trend(htf)
         if trend == 0:

@@ -17,6 +17,7 @@ import pandas as pd
 from tradingagent.adapters.notify.formatting import SignalContext, format_signal
 from tradingagent.adapters.storage.candle_archive import CandleArchive
 from tradingagent.adapters.storage.digest_state import DigestState
+from tradingagent.adapters.storage.trade_journal import session_of
 from tradingagent.config.schemas import AppConfig
 from tradingagent.domain.events import (
     CandleClosed,
@@ -50,6 +51,7 @@ from tradingagent.pipeline.predictors import PredictionContext, PredictorChain
 from tradingagent.ports import Clock, DataProvider, ExecutionRouter, Notifier, Store, Strategy
 from tradingagent.risk.chain import RiskChain
 from tradingagent.risk.limits import check_stop_distance_atr
+from tradingagent.risk.rules.volatility_sizing import VolatilityPositionSizer
 from tradingagent.risk.state import build_portfolio_state
 from tradingagent.utils.timeutils import drop_forming_candle, timeframe_to_timedelta
 
@@ -112,6 +114,10 @@ class Deps:
     risk_per_trade_pct: float = 0.5
     max_stop_distance_atr: float = 4.0
     lot_step_units: int = 1000  # broker's minimum step (0.01 lot at 100,000 units/lot)
+    vol_sizer: VolatilityPositionSizer | None = None  # optional: adjusts size by ATR percentile
+    market_regime: object | None = None  # optional: MarketRegime adapter for regime-aware gating
+    journal: object | None = None  # optional: TradeJournal for expectancy tracking
+    online_model: object | None = None  # optional: OnlineModel for signal confidence suppression
 
     def __post_init__(self) -> None:
         self.bus.subscribe(self.store.log_event)  # every event is persisted
@@ -174,13 +180,18 @@ class SizedSignal:
 def _size_signal(
     signal: Signal,
     d: Deps,
+    candles: pd.DataFrame,
     lot_step_units: int = 1000,
+    vol_sizer: VolatilityPositionSizer | None = None,
 ) -> SizedSignal | None:
     """Position size in units and the risk it carries, in percent of equity.
 
     The size is floored to the broker's lot step; a target below one step is raised to the
     minimum (a 0.01 lot still risks more than the budget on a small account - the message
     reports the real number). Returns None when the signal cannot be sized at all.
+
+    When `vol_sizer` is provided, `risk_per_trade_pct` is replaced by the volatility-adjusted
+    value so position size scales with recent ATR percentile.
     """
     spec = default_spec(signal.symbol)
     prices = {signal.symbol: signal.entry}
@@ -190,10 +201,14 @@ def _size_signal(
         # no cross rate available: treat the quote currency as the account currency
         quote_to_account = 1.0
 
+    risk_pct = d.risk_per_trade_pct
+    if vol_sizer is not None:
+        risk_pct = vol_sizer.adjusted_risk_pct(candles)
+
     try:
         target = units_for_risk(
             d.account_equity,
-            d.risk_per_trade_pct,
+            risk_pct,
             signal.risk_distance,
             quote_to_account,
         )
@@ -257,6 +272,39 @@ def _resolve_open_signals(event: CandleClosed, candles: pd.DataFrame, d: Deps) -
             continue
         d.store.save_outcome(outcome)
         d.bus.publish(OutcomeResolved(at=event.at, outcome=outcome))
+        # Record in the trade journal for expectancy-by-slice tracking.
+        if d.journal is not None:
+            try:
+                d.journal.record(
+                    signal_id=signal.id,
+                    symbol=signal.symbol,
+                    strategy=signal.strategy,
+                    strategy_version=signal.strategy_version,
+                    side=signal.side.value,
+                    session=session_of(d.calendar, signal.timestamp),
+                    regime=getattr(signal, "regime", None),
+                    entry=signal.entry,
+                    stop_loss=signal.stop_loss,
+                    take_profit=signal.take_profit,
+                    r_multiple=outcome.r_multiple,
+                    result=outcome.result,
+                    bars=outcome.bars,
+                    spread_pips=None,
+                    resolved_at=outcome.resolved_at,
+                )
+            except Exception:  # journal is best-effort, never blocks the pipeline
+                logger.exception("trade journal record failed")
+        # Online model learns from every resolved signal (additive, never blocks).
+        if d.online_model is not None:
+            try:
+                from tradingagent.learning.online_model import outcome_to_label
+                from tradingagent.learning.features import extract_features
+                feats = extract_features(signal, candles, None, None)
+                if feats is not None:
+                    d.online_model.learn_one(feats, outcome_to_label(outcome.r_multiple))
+                    d.online_model.save(d.data_dir / "online_model.json")
+            except Exception:  # online model is additive; never blocks the pipeline
+                logger.exception("online model learn failed")
         if _is_live(d, signal.strategy, signal.symbol, signal.timestamp):
             try:
                 d.notify.send(
@@ -266,6 +314,21 @@ def _resolve_open_signals(event: CandleClosed, candles: pd.DataFrame, d: Deps) -
             except Exception as exc:
                 detail = f"{type(exc).__name__}: {exc}"
                 d.bus.publish(ComponentError(at=event.at, component="notifier", detail=detail))
+
+    # Automatic drawdown / consecutive-loss halts (kill switch tiering).
+    if d.kill_switch is not None and d.store is not None:
+        try:
+            outcomes = list(d.store.get_outcomes())
+            streak = 0
+            for o in reversed(outcomes):
+                if o.r_multiple < 0:
+                    streak += 1
+                else:
+                    break
+            if d.kill_switch.check_consecutive_losses(streak) is not None:
+                _admin(d, f"Kill switch engaged: {d.kill_switch.reason}")
+        except Exception:  # kill switch tiering is best-effort
+            logger.exception("kill switch tiering failed")
 
 
 def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
@@ -362,6 +425,12 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
     sessions = d.calendar.active_sessions(event.at) if d.calendar is not None else None
     spread_pips, spread_is_assumed = _spread_of(candles, event.symbol)
     htf_cache: dict[str, pd.DataFrame | None] = {}
+    regime_now = None
+    if d.market_regime is not None:
+        try:
+            regime_now = d.market_regime.regime(event.symbol, event.timeframe, candles)
+        except Exception:
+            regime_now = None
     for active in d.strategies:
         strategy = active.strategy
         if len(candles) < strategy.warmup_bars:
@@ -385,6 +454,7 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
             now=d.clock.now(),
             htf_candles=htf,
             active_sessions=sessions,
+            regime=regime_now,
         )
         mode = _effective_mode(d, active, event.symbol, sessions)
         try:
@@ -414,6 +484,32 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
                 )
                 continue
 
+            # Online model confidence suppression: if an online model is running and it
+            # scores this signal below a floor, suppress it (never force a trade).
+            if d.online_model is not None and signal.confidence is None:
+                try:
+                    from tradingagent.learning.online_model import OnlineModel
+                    if isinstance(d.online_model, OnlineModel):
+                        from tradingagent.learning.features import extract_features
+                        feats = extract_features(signal, candles, htf, sessions)
+                        if feats is not None:
+                            conf = d.online_model.predict(feats)
+                            if conf is not None and conf < 0.45:
+                                d.bus.publish(
+                                    SignalRejected(
+                                        at=event.at,
+                                        signal=signal,
+                                        rule="online_model_confidence",
+                                        reason=(
+                                            f"online model confidence {conf:.2f} below 0.45 floor"
+                                        ),
+                                    )
+                                )
+                                continue
+                            signal = replace(signal, confidence=conf)
+                except Exception:  # online model is additive; never blocks the pipeline
+                    logger.exception("online model confidence check failed")
+
             # ATR bound: the stop may not be wider than N x ATR of the frame just used.
             # This is a signal-level limit, so it runs before the risk chain.
             stop_limit = check_stop_distance_atr(signal, candles, d.max_stop_distance_atr)
@@ -430,7 +526,9 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
 
             # Size the position before the risk chain: the chain needs units and risk_pct
             # to judge the currency exposure this signal would create.
-            sizing_result = _size_signal(signal, d, lot_step_units=d.lot_step_units)
+            sizing_result = _size_signal(
+                signal, d, candles, lot_step_units=d.lot_step_units, vol_sizer=d.vol_sizer
+            )
             if sizing_result is None:
                 d.bus.publish(
                     SignalRejected(

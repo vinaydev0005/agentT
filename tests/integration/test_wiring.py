@@ -137,11 +137,15 @@ def test_cli_run_refuses_to_start_until_a_strategy_is_enabled(tmp_path: Path, ca
     assert "no strategy is enabled" in capsys.readouterr().out
 
 
-def test_shipped_config_has_both_strategies_enabled_in_shadow() -> None:
-    """D1: the shipped config loads and both strategies are enabled, in shadow."""
+def test_shipped_config_has_all_strategies_enabled_in_shadow() -> None:
+    """D1: the shipped config loads and all strategies are enabled, in shadow."""
     config = load_config(REAL_CONFIG)
     active = build_strategies(config)
-    assert {s.strategy.name for s in active} == {"trend_pullback", "ema_adx"}
+    assert {s.strategy.name for s in active} == {
+        "trend_pullback",
+        "ema_adx",
+        "bollinger_reversion",
+    }
     assert all(s.mode == "shadow" for s in active)
 
 

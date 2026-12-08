@@ -47,6 +47,9 @@ from tradingagent.pipeline.orchestrator import ActiveStrategy, Deps
 from tradingagent.pipeline.predictors import PredictorChain
 from tradingagent.ports import Clock, DataProvider, Notifier, Store
 from tradingagent.risk.chain import RiskChain
+from tradingagent.adapters.regime.atr_adx import AtrAdxRegime
+from tradingagent.adapters.storage.trade_journal import TradeJournal
+from tradingagent.learning.online_model import OnlineModel, OnlineModelStore
 from tradingagent.risk.rules import (
     ConsecutiveLossPause,
     CooldownCandles,
@@ -54,6 +57,10 @@ from tradingagent.risk.rules import (
     MaxCurrencyExposure,
     MaxOpenSignals,
     MinRiskReward,
+)
+from tradingagent.risk.rules.volatility_sizing import (
+    VolatilityPositionSizer,
+    VolatilitySizingRule,
 )
 from tradingagent.strategies import create_strategy
 
@@ -94,6 +101,11 @@ def build_risk_chain(config: AppConfig) -> RiskChain:
     """The account rules. The ATR-bounded stop is not one of them: it needs market data,
     so it runs before the chain (see `risk/limits.py`)."""
     r = config.risk
+    sizer = VolatilityPositionSizer(
+        base_risk_pct=r.risk_per_trade_pct,
+        min_risk_pct=r.risk_per_trade_pct * 0.5,
+        max_risk_pct=r.risk_per_trade_pct * 2.0,
+    )
     return RiskChain(
         [
             MinRiskReward(r.min_risk_reward),
@@ -102,6 +114,7 @@ def build_risk_chain(config: AppConfig) -> RiskChain:
             ConsecutiveLossPause(r.consecutive_loss_pause),
             CooldownCandles(r.cooldown_candles),
             MaxCurrencyExposure(r.max_net_currency_exposure_pct),
+            VolatilitySizingRule(sizer, max_risk_pct=r.risk_per_trade_pct * 2.0),
         ]
     )
 
@@ -269,6 +282,12 @@ def build_live(
     registry = ModelRegistry(data_dir / "models")
     models = ModelManager(overrides, registry)
 
+    # Journal and online model: additive learning infrastructure. Both live under data_dir
+    # and never interfere with the existing signal flow.
+    journal = TradeJournal(data_dir / "trade_journal.db")
+    online_model_store = OnlineModelStore(data_dir / "online_model.json")
+    online_model = online_model_store.load()
+
     # Configuration errors come first: a config that cannot trade must be reported before the
     # agent goes looking for candles (or for keys).
     strategies = build_strategies(config, overrides)
@@ -346,11 +365,19 @@ def build_live(
         risk_per_trade_pct=config.risk.risk_per_trade_pct,
         max_stop_distance_atr=config.risk.max_stop_distance_atr,
         lot_step_units=config.risk.lot_step_units,
+        vol_sizer=VolatilityPositionSizer(
+            base_risk_pct=config.risk.risk_per_trade_pct,
+            min_risk_pct=config.risk.risk_per_trade_pct * 0.5,
+            max_risk_pct=config.risk.risk_per_trade_pct * 2.0,
+        ),
+        market_regime=AtrAdxRegime(),
         config=config,
         config_dir=config_dir,
         data_dir=data_dir,
         proposals=proposals,
         registry=registry,
+        journal=journal,
+        online_model=online_model,
     )
 
     # One-shot health check: only when the listener exists (both secrets present), and before

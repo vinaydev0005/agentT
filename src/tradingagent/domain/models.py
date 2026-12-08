@@ -136,6 +136,8 @@ class StrategyContext:
 
     `htf_candles`: closed higher-timeframe candles (multi-timeframe confirmation).
     `active_sessions`: sessions active now; None means "unknown, do not gate by session".
+    `regime`: current market regime (TRENDING / RANGING / VOLATILE / QUIET); None when
+    no regime detector is configured. Strategies that do not read it are unaffected.
     """
 
     symbol: str
@@ -144,6 +146,7 @@ class StrategyContext:
     now: datetime
     htf_candles: pd.DataFrame | None = field(default=None, compare=False, repr=False)
     active_sessions: frozenset[str] | None = None
+    regime: object | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
