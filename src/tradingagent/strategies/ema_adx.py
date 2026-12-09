@@ -7,9 +7,9 @@ from collections.abc import Sequence
 import pandas as pd
 
 from tradingagent.domain.models import Side, Signal, StrategyContext
-from tradingagent.ports.regime import Regime
 from tradingagent.fx.pips import default_spec, price_to_pips
 from tradingagent.indicators.core import adx, atr, ema
+from tradingagent.ports.regime import Regime
 from tradingagent.strategies.registry import register_strategy
 from tradingagent.utils.timeutils import candle_close_time
 

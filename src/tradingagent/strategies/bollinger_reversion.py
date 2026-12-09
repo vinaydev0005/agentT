@@ -16,9 +16,9 @@ from collections.abc import Sequence
 import pandas as pd
 
 from tradingagent.domain.models import Side, Signal, StrategyContext
-from tradingagent.ports.regime import Regime
 from tradingagent.fx.pips import default_spec, price_to_pips
-from tradingagent.indicators.core import atr, ema, rsi, sma
+from tradingagent.indicators.core import atr, rsi, sma
+from tradingagent.ports.regime import Regime
 from tradingagent.strategies.registry import register_strategy
 from tradingagent.utils.timeutils import candle_close_time
 
@@ -67,12 +67,12 @@ class BollingerReversion:
             )
         close = candles["close"]
         mid = sma(close, self.bb_period).iloc[-1]
-        band_width = float((ema(close, self.bb_period).iloc[-1] - mid) if len(close) else 0.0)
         last = float(close.iloc[-1])
         now_rsi = float(rsi(close, self.rsi_period).iloc[-1])
+        gate = ctx.regime is None or ctx.regime == Regime.RANGING
         return (
             f"price {last:.5f} vs mid {mid:.5f}; RSI{self.rsi_period} {now_rsi:.0f}; "
-            f"regime gate={'open' if ctx.regime is None or ctx.regime == Regime.RANGING else 'closed'}"
+            f"regime gate={'open' if gate else 'closed'}"
         )
 
     def generate(self, candles: pd.DataFrame, ctx: StrategyContext) -> Sequence[Signal]:

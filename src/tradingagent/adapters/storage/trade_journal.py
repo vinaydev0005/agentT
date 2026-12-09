@@ -9,7 +9,6 @@ and queries are untouched.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -207,7 +206,9 @@ class TradeJournal:
                     total_r=total_r,
                     win_rate=win_rate,
                     profit_factor=profit_factor,
-                    avg_spread_pips=(float(r["avg_spread_pips"]) if r["avg_spread_pips"] is not None else None),
+                    avg_spread_pips=(
+                        float(r["avg_spread_pips"]) if r["avg_spread_pips"] is not None else None
+                    ),
                 )
             )
         return out
@@ -252,7 +253,9 @@ class TradeJournal:
             total_r=total_r,
             win_rate=wins / trades,
             profit_factor=0.0,
-            avg_spread_pips=(float(row["avg_spread_pips"]) if row["avg_spread_pips"] is not None else None),
+            avg_spread_pips=(
+                float(row["avg_spread_pips"]) if row["avg_spread_pips"] is not None else None
+            ),
         )
 
     def expectancy_report(self) -> str:

@@ -297,8 +297,8 @@ def _resolve_open_signals(event: CandleClosed, candles: pd.DataFrame, d: Deps) -
         # Online model learns from every resolved signal (additive, never blocks).
         if d.online_model is not None:
             try:
-                from tradingagent.learning.online_model import outcome_to_label
                 from tradingagent.learning.features import extract_features
+                from tradingagent.learning.online_model import outcome_to_label
                 feats = extract_features(signal, candles, None, None)
                 if feats is not None:
                     d.online_model.learn_one(feats, outcome_to_label(outcome.r_multiple))

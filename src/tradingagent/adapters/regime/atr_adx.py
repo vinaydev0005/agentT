@@ -10,7 +10,7 @@ import pandas as pd
 
 from tradingagent.adapters.regime import __package__  # noqa: F401  (keeps the package explicit)
 from tradingagent.indicators.core import adx, atr, ema
-from tradingagent.ports.regime import MarketRegime, Regime
+from tradingagent.ports.regime import Regime
 
 
 class AtrAdxRegime:

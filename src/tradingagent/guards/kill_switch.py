@@ -58,13 +58,13 @@ class KillSwitch:
         self._engaged_at = None
 
     def engaged(self) -> bool:
-        if self._engaged and self._engaged_at is not None:
-            # still inside cooldown: cannot auto-release yet
-            if datetime.now(UTC) - self._engaged_at < timedelta(minutes=self._cooldown_minutes):
-                return True
-        if self._flag_file is not None and self._flag_file.exists():
+        if (
+            self._engaged
+            and self._engaged_at is not None
+            and datetime.now(UTC) - self._engaged_at < timedelta(minutes=self._cooldown_minutes)
+        ):
             return True
-        return False
+        return self._flag_file is not None and self._flag_file.exists()
 
     @property
     def reason(self) -> str | None:
@@ -86,9 +86,8 @@ class KillSwitch:
             return None
         drawdown_pct = (self._peak_equity - equity) / self._peak_equity * 100.0
         if drawdown_pct > self._max_drawdown_pct:
-            self.engage(
-                f"drawdown {drawdown_pct:.2f}% from peak exceeds {_max_drawdown_pct_label(self._max_drawdown_pct)}%"
-            )
+            label = _max_drawdown_pct_label(self._max_drawdown_pct)
+            self.engage(f"drawdown {drawdown_pct:.2f}% from peak exceeds {label}%")
             return self._reason
         return None
 

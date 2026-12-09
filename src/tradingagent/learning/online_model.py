@@ -15,14 +15,12 @@ import math
 import os
 import tempfile
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from tradingagent.learning.features import FEATURE_NAMES, to_vector
-from tradingagent.learning.model import LogisticModel
 
 _LEARNING_RATE = 0.05
 _L2 = 1e-4
@@ -103,7 +101,7 @@ class OnlineModel:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "OnlineModel":
+    def from_dict(cls, data: dict[str, Any]) -> OnlineModel:
         return cls(
             names=tuple(data["names"]),
             weights=np.array(data["weights"], dtype=float),

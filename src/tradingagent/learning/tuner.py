@@ -28,7 +28,6 @@ from tradingagent.evaluation.metrics import Metrics
 from tradingagent.learning.validation import (
     deflated_sharpe_ratio,
     parameter_neighbors,
-    purged_walk_forward_splits,
     sharpe,
 )
 
@@ -138,7 +137,7 @@ def run_tuning(
         for _ in range(settings.max_trials):
             params = sample_params(settings.bounds, settings.integer_params, rng)
             fold_results: list[EvalResult] = []
-            for _label, train_times, _test_times, _embargo in walks:
+            for _label, _train_times, _test_times, _embargo in walks:
                 # The evaluator receives the walk's train timestamps to know what data to use.
                 # We pass walk=<label> so cached evaluations are per-walk.
                 fold_results.append(evaluate(params, "train", walk=_label))
