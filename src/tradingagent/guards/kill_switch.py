@@ -62,6 +62,7 @@ class KillSwitch:
         """Manually engage a hard block that lasts until release()."""
         self._engaged = True
         self._hard = True
+        self._engaged_at = self._clock.now()
         self._reason = reason
 
     def release(self) -> None:
