@@ -10,7 +10,7 @@ import logging
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import pandas as pd
 
@@ -115,9 +115,9 @@ class Deps:
     max_stop_distance_atr: float = 4.0
     lot_step_units: int = 1000  # broker's minimum step (0.01 lot at 100,000 units/lot)
     vol_sizer: VolatilityPositionSizer | None = None  # optional: adjusts size by ATR percentile
-    market_regime: object | None = None  # optional: MarketRegime adapter for regime-aware gating
-    journal: object | None = None  # optional: TradeJournal for expectancy tracking
-    online_model: object | None = None  # optional: OnlineModel for signal confidence suppression
+    market_regime: Any | None = None  # optional: MarketRegime adapter for regime-aware gating
+    journal: Any | None = None  # optional: TradeJournal for expectancy tracking
+    online_model: Any | None = None  # optional: OnlineModel for signal confidence suppression
 
     def __post_init__(self) -> None:
         self.bus.subscribe(self.store.log_event)  # every event is persisted
@@ -303,7 +303,8 @@ def _resolve_open_signals(event: CandleClosed, candles: pd.DataFrame, d: Deps) -
                 feats = extract_features(signal, candles, None, None)
                 if feats is not None:
                     d.online_model.learn_one(feats, outcome_to_label(outcome.r_multiple))
-                    d.online_model.save(d.data_dir / "online_model.json")
+                    model_path = (d.data_dir or Path(".")) / "online_model.json"
+                    d.online_model.save(model_path)
             except Exception:  # online model is additive; never blocks the pipeline
                 logger.exception("online model learn failed")
         if _is_live(d, signal.strategy, signal.symbol, signal.timestamp):

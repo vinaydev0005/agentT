@@ -48,7 +48,8 @@ class OnlineModel:
         return 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, z))))
 
     def _standardize(self, x: np.ndarray) -> np.ndarray:
-        return (x - self.mean) / self.scale
+        standardized = (x - self.mean) / self.scale
+        return np.asarray(standardized, dtype=float)
 
     def predict(self, features: dict[str, float]) -> float | None:
         """Probability in [0, 1], or None when the feature set is incomplete."""

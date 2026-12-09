@@ -118,7 +118,7 @@ def run_tuning(
     walks: Sequence[Walk] | None = None,
 ) -> PromotionReport:
     champion = dict(champion)
-    cache: dict[tuple[tuple[tuple[str, float], ...], str, float], EvalResult] = {}
+    cache: dict[tuple[tuple[tuple[str, float], ...], str, float, str], EvalResult] = {}
 
     def evaluate(
         params: Mapping[str, float], window: str, cost: float = 1.0, walk: str | None = None
@@ -250,7 +250,9 @@ def run_tuning(
         all_rs_list: list[EvalResult] = []
         for _params, folds in trial_results:
             all_rs_list.extend(folds)
-        all_rs = tuple(f.rs for f in all_rs_list)
+        all_rs: list[float] = []
+        for f in all_rs_list:
+            all_rs.extend(f.rs)
         all_sharpes = [sharpe(f.rs) for f in all_rs_list]
         dsr = deflated_sharpe_ratio(all_rs, all_sharpes)
         checks.append(

@@ -15,7 +15,7 @@ import math
 
 import pandas as pd
 
-from tradingagent.domain.models import RiskDecision, Signal
+from tradingagent.domain.models import PortfolioState, RiskDecision, Signal
 from tradingagent.indicators.core import atr
 
 
@@ -101,7 +101,7 @@ class VolatilitySizingRule:
         self._sizer = sizer
         self.max_risk_pct = max_risk_pct
 
-    def check(self, signal: Signal, state) -> RiskDecision:  # state: PortfolioState
+    def check(self, signal: Signal, state: PortfolioState) -> RiskDecision:
         del state  # portfolio state not needed for this rule
         # The signal's risk_pct was already set by _size_signal using the adjusted pct.
         # Just verify it does not exceed the cap.

@@ -62,8 +62,7 @@ class BollingerReversion:
             return f"needs {self.warmup_bars} candles, has {len(candles)}"
         if ctx.regime is not None and ctx.regime != Regime.RANGING:
             return (
-                f"regime is {ctx.regime.value}; mean reversion only trades ranging "
-                f"markets (need RANGING)"
+                f"regime is {ctx.regime}; mean reversion only trades ranging markets (need RANGING)"
             )
         close = candles["close"]
         mid = sma(close, self.bb_period).iloc[-1]
