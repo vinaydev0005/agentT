@@ -61,7 +61,7 @@ class Env:
         self.provider = ReplayProvider({(GOLDEN_SYMBOL, GOLDEN_TIMEFRAME): candles}, self.clock)
         self.store = InMemoryStore()
         self.notifier = RecordingNotifier()
-        self.kill_switch = KillSwitch()
+        self.kill_switch = KillSwitch(clock=self.clock)
         self.deps = Deps(
             data=self.provider,
             clock=self.clock,

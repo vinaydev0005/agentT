@@ -15,17 +15,25 @@ as before.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
+
+from tradingagent.adapters.clock import SystemClock
+from tradingagent.ports import Clock
 
 
 class KillSwitch:
     """Engaged in memory (engage/release) or externally by creating the flag file.
 
-    Automatic tiered halts:
-      * drawdown from running peak > max_drawdown_pct  -> engage
-      * consecutive losses >= max_consecutive          -> engage
-    Once engaged, stays down for cooldown_minutes before allowing release.
+    Two kinds of engagement:
+
+    * Manual (`engage()`/`release()`, or the `data/KILL_SWITCH` flag file) — a hard block that
+      stays down until explicitly released. Intended for an operator /kill pause.
+    * Automatic (drawdown from peak, or consecutive losses) — a timed soft block that auto-releases
+      after `cooldown_minutes`, measured on the supplied `Clock` (replay time in tests/backtest,
+      real time in live via `SystemClock`).
+
+    Nothing here changes signal flow: `engaged()` is read by the orchestrator exactly as before.
     """
 
     def __init__(
@@ -34,9 +42,12 @@ class KillSwitch:
         max_drawdown_pct: float = 5.0,
         cooldown_minutes: int = 60,
         max_consecutive_losses: int = 3,
+        clock: Clock | None = None,
     ) -> None:
         self._flag_file = flag_file
+        self._clock = clock or SystemClock()
         self._engaged = False
+        self._hard = False  # True for a manual block: no auto-release
         self._reason: str | None = None
         self._engaged_at: datetime | None = None
         self._cooldown_minutes = cooldown_minutes
@@ -48,23 +59,29 @@ class KillSwitch:
     # ---- manual control ----------------------------------------------------
 
     def engage(self, reason: str) -> None:
+        """Manually engage a hard block that lasts until release()."""
         self._engaged = True
+        self._hard = True
         self._reason = reason
-        self._engaged_at = datetime.now(UTC)
 
     def release(self) -> None:
         self._engaged = False
+        self._hard = False
         self._reason = None
         self._engaged_at = None
 
     def engaged(self) -> bool:
-        if (
-            self._engaged
-            and self._engaged_at is not None
-            and datetime.now(UTC) - self._engaged_at < timedelta(minutes=self._cooldown_minutes)
-        ):
+        if self._flag_file is not None and self._flag_file.exists():
             return True
-        return self._flag_file is not None and self._flag_file.exists()
+        if not self._engaged:
+            return False
+        if self._hard:
+            # Manual block: stays down until release() (or the flag file above).
+            return True
+        # Automatic soft block: auto-releases once the cooldown elapses on the clock.
+        return self._engaged_at is not None and self._clock.now() - self._engaged_at < timedelta(
+            minutes=self._cooldown_minutes
+        )
 
     @property
     def reason(self) -> str | None:
@@ -87,14 +104,28 @@ class KillSwitch:
         drawdown_pct = (self._peak_equity - equity) / self._peak_equity * 100.0
         if drawdown_pct > self._max_drawdown_pct:
             label = _max_drawdown_pct_label(self._max_drawdown_pct)
-            self.engage(f"drawdown {drawdown_pct:.2f}% from peak exceeds {label}%")
+            # Automatic halt: soft block that auto-releases after cooldown.
+            self._hard = False
+            self._engaged = True
+            self._engaged_at = self._clock.now()
+            self._reason = f"drawdown {drawdown_pct:.2f}% from peak exceeds {label}%"
             return self._reason
         return None
 
     def check_consecutive_losses(self, consecutive_losses: int) -> str | None:
-        """Returns a halt reason if consecutive losses tripped the switch."""
+        """Returns a halt reason if consecutive losses tripped the switch.
+
+        Only engages once: while already halted it returns None so the orchestrator
+        does not re-stamp the cooldown timer (or re-alert) on every candle.
+        """
         if consecutive_losses >= self._max_consecutive_losses:
-            self.engage(
+            if self._engaged:
+                return None
+            # Automatic halt: soft block that auto-releases after cooldown.
+            self._hard = False
+            self._engaged = True
+            self._engaged_at = self._clock.now()
+            self._reason = (
                 f"{consecutive_losses} consecutive losses (pause at {self._max_consecutive_losses})"
             )
             return self._reason

@@ -78,7 +78,7 @@ def run_backtest(
         notify=RecordingNotifier(),
         strategies=list(strategies),
         risk=risk,
-        kill_switch=KillSwitch(),
+        kill_switch=KillSwitch(clock=clock),
         filters=FilterChain([RolloverFilter(calendar), HolidayFilter(calendar)]),
         calendar=calendar,
         slippage=slippage,
