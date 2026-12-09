@@ -90,7 +90,7 @@ def _golden_deps(
         notify=notifier,
         strategies=[ActiveStrategy(create_strategy("dummy_bullish"), mode="live")],
         risk=risk,
-        kill_switch=kill_switch or KillSwitch(),
+        kill_switch=kill_switch or KillSwitch(clock=clock),
         account_equity=100000.0,  # High equity for golden test to avoid position sizing limits
         account_currency="USD",
         risk_per_trade_pct=0.5,
