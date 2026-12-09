@@ -111,20 +111,30 @@ class BollingerReversion:
         prev_mid, last_mid = float(mid.iloc[-2]), float(mid.iloc[-1])
         atr_now = float(volatility.iloc[-1])
 
-        if any(
-            pd.isna(v)
-            for v in (prev_close, last_close, prev_rsi, last_rsi, prev_upper, last_upper,
-                      prev_mid, last_mid, atr_now)
-        ) or atr_now <= 0:
+        if (
+            any(
+                pd.isna(v)
+                for v in (
+                    prev_close,
+                    last_close,
+                    prev_rsi,
+                    last_rsi,
+                    prev_upper,
+                    last_upper,
+                    prev_mid,
+                    last_mid,
+                    atr_now,
+                )
+            )
+            or atr_now <= 0
+        ):
             return []
 
         buy = (
-            prev_close <= prev_lower and last_close > last_lower
-            and last_rsi < self.rsi_long_max
+            prev_close <= prev_lower and last_close > last_lower and last_rsi < self.rsi_long_max
         )  # pierced lower band, recovering, RSI oversold
         sell = (
-            prev_close >= prev_upper and last_close < last_upper
-            and last_rsi > self.rsi_short_min
+            prev_close >= prev_upper and last_close < last_upper and last_rsi > self.rsi_short_min
         )  # pierced upper band, fading, RSI overbought
         if not (buy or sell):
             return []

@@ -13,10 +13,10 @@ import pandas as pd
 
 
 class Regime(StrEnum):
-    TRENDING = "trending"      # clear directional move, trend-following strategies excel
-    RANGING = "ranging"        # sideways chop, mean-reversion strategies excel
-    VOLATILE = "volatile"      # wide swings, stop-hunting risk, reduce size or pause
-    QUIET = "quiet"            # low volume, low ATR, poor risk/reward
+    TRENDING = "trending"  # clear directional move, trend-following strategies excel
+    RANGING = "ranging"  # sideways chop, mean-reversion strategies excel
+    VOLATILE = "volatile"  # wide swings, stop-hunting risk, reduce size or pause
+    QUIET = "quiet"  # low volume, low ATR, poor risk/reward
 
 
 @runtime_checkable

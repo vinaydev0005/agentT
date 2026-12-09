@@ -73,16 +73,13 @@ class TradeJournal:
             """
         )
         self._db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_journal_symbol_strategy "
-            "ON journal(symbol, strategy)"
+            "CREATE INDEX IF NOT EXISTS idx_journal_symbol_strategy ON journal(symbol, strategy)"
         )
         self._db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_journal_session_regime "
-            "ON journal(session, regime)"
+            "CREATE INDEX IF NOT EXISTS idx_journal_session_regime ON journal(session, regime)"
         )
         self._db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_journal_resolved_at "
-            "ON journal(resolved_at)"
+            "CREATE INDEX IF NOT EXISTS idx_journal_resolved_at ON journal(resolved_at)"
         )
         self._db.commit()
 
@@ -177,12 +174,15 @@ class TradeJournal:
             avg_r = float(r["avg_r"])
             total_r = float(r["total_r"])
             win_rate = wins / trades if trades else 0.0
-            gross_wins = self._db.execute(
-                "SELECT SUM(r_multiple) FROM journal WHERE symbol=? AND strategy=? "
-                "AND (session IS NULL OR session=?) AND (regime IS NULL OR regime=?) "
-                "AND r_multiple > 0",
-                (r["symbol"], r["strategy"], r["session"], r["regime"]),
-            ).fetchone()[0] or 0.0
+            gross_wins = (
+                self._db.execute(
+                    "SELECT SUM(r_multiple) FROM journal WHERE symbol=? AND strategy=? "
+                    "AND (session IS NULL OR session=?) AND (regime IS NULL OR regime=?) "
+                    "AND r_multiple > 0",
+                    (r["symbol"], r["strategy"], r["session"], r["regime"]),
+                ).fetchone()[0]
+                or 0.0
+            )
             gross_losses = abs(
                 self._db.execute(
                     "SELECT SUM(r_multiple) FROM journal WHERE symbol=? AND strategy=? "
@@ -263,13 +263,15 @@ class TradeJournal:
         slices = self.slices()
         if not slices:
             return "No resolved signals journaled yet."
-        lines = ["Trade Journal — expectancy by (symbol, strategy, session, regime):",
-                 f"{'Symbol':<12} {'Strategy':<16} {'Session':<14} {'Regime':<10} "
-                 f"{'Trades':>6} {'Win%':>6} {'Avg R':>8} {'Total R':>9} {'PF':>6} {'Spread':>7}"]
+        lines = [
+            "Trade Journal — expectancy by (symbol, strategy, session, regime):",
+            f"{'Symbol':<12} {'Strategy':<16} {'Session':<14} {'Regime':<10} "
+            f"{'Trades':>6} {'Win%':>6} {'Avg R':>8} {'Total R':>9} {'PF':>6} {'Spread':>7}",
+        ]
         for s in slices:
             lines.append(
                 f"{s.symbol:<12} {s.strategy:<16} {(s.session or '-'):<14} "
-                f"{(s.regime or '-'):<10} {s.trades:>6} {s.win_rate*100:>6.1f} "
+                f"{(s.regime or '-'):<10} {s.trades:>6} {s.win_rate * 100:>6.1f} "
                 f"{s.avg_r:>8.3f} {s.total_r:>9.3f} "
                 f"{('∞' if s.profit_factor == float('inf') else f'{s.profit_factor:.2f}'):>6} "
                 f"{('n/a' if s.avg_spread_pips is None else f'{s.avg_spread_pips:.2f}'):>7}"

@@ -162,9 +162,7 @@ def run_tuning(
         )
 
         # Test the challenger on every test fold; it must pass all gates on ALL folds.
-        champion_folds = [
-            evaluate(champion, "train", walk=_label) for _label, *_rest in walks
-        ]
+        champion_folds = [evaluate(champion, "train", walk=_label) for _label, *_rest in walks]
         challenger_test_folds = [
             evaluate(challenger, "test", walk=_label) for _label, *_rest in walks
         ]
@@ -173,18 +171,14 @@ def run_tuning(
         # Gate: differs from champion
         differs = challenger != champion
         # Gate: enough trades on every test fold
-        test_trades_ok = all(
-            r.metrics.trades >= settings.min_trades for r in challenger_test_folds
-        )
+        test_trades_ok = all(r.metrics.trades >= settings.min_trades for r in challenger_test_folds)
         test_trades_min = min(r.metrics.trades for r in challenger_test_folds)
         # Gate: positive expectancy on every test fold
         expectancy_ok = all(r.metrics.avg_r > 0 for r in challenger_test_folds)
         expectancy_min = min(r.metrics.avg_r for r in challenger_test_folds)
         # Gate: beats champion on every test fold
         needed = champion_test_avg + settings.improvement_margin
-        beats_ok = all(
-            r.metrics.avg_r >= needed for r in challenger_test_folds
-        )
+        beats_ok = all(r.metrics.avg_r >= needed for r in challenger_test_folds)
         beats_min = min(r.metrics.avg_r for r in challenger_test_folds)
 
         checks: list[Check] = [
@@ -219,8 +213,7 @@ def run_tuning(
             for n in neighbors:
                 fold_r = [evaluate(n, "train", walk=_label) for _label, *_rest in walks]
                 if all(
-                    r.metrics.trades >= settings.min_trades and r.metrics.avg_r > 0
-                    for r in fold_r
+                    r.metrics.trades >= settings.min_trades and r.metrics.avg_r > 0 for r in fold_r
                 ):
                     good += 1
             share = good / len(neighbors)

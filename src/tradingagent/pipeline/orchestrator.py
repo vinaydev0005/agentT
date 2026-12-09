@@ -299,6 +299,7 @@ def _resolve_open_signals(event: CandleClosed, candles: pd.DataFrame, d: Deps) -
             try:
                 from tradingagent.learning.features import extract_features
                 from tradingagent.learning.online_model import outcome_to_label
+
                 feats = extract_features(signal, candles, None, None)
                 if feats is not None:
                     d.online_model.learn_one(feats, outcome_to_label(outcome.r_multiple))
@@ -489,8 +490,10 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
             if d.online_model is not None and signal.confidence is None:
                 try:
                     from tradingagent.learning.online_model import OnlineModel
+
                     if isinstance(d.online_model, OnlineModel):
                         from tradingagent.learning.features import extract_features
+
                         feats = extract_features(signal, candles, htf, sessions)
                         if feats is not None:
                             conf = d.online_model.predict(feats)
