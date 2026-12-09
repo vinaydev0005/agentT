@@ -186,7 +186,7 @@ def test_live_features_equal_training_features() -> None:
         notify=RecordingNotifier(),
         strategies=[ActiveStrategy(strategy, mode="shadow")],
         risk=RiskChain(),
-        kill_switch=KillSwitch(),
+        kill_switch=KillSwitch(clock=clock),
         calendar=FxCalendar(),
         predictors=PredictorChain([Spy()]),
         account_equity=100000.0,  # High equity for tests to avoid position sizing limits
