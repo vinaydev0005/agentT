@@ -26,7 +26,11 @@ class CandleArchive:
                 columns=["open", "high", "low", "close"], index=pd.DatetimeIndex([], tz="UTC")
             )
         frame = pd.read_csv(path)
-        return frame.set_index(pd.DatetimeIndex(pd.to_datetime(frame.pop("time"), utc=True)))
+        # Tolerate mixed timestamp formats (space vs 'T' separator, e.g. a row repaired
+        # manually from Twelve Data alongside rows written by the provider). Normalize
+        # 'T' -> space so a single parser handles every archived row.
+        times = frame.pop("time").astype(str).str.replace("T", " ", regex=False)
+        return frame.set_index(pd.DatetimeIndex(pd.to_datetime(times, utc=True)))
 
     def _last_time(self, symbol: str, timeframe: str) -> pd.Timestamp | None:
         key = (symbol, timeframe)
