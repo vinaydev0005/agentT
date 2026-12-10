@@ -62,6 +62,11 @@ logger = logging.getLogger(__name__)
 # Key: (symbol, timeframe, problem_string) -> last_alert_time
 _HTF_ALERT_CACHE: dict[tuple[str, str, str], datetime] = {}
 
+# Cache of data problems already logged during the current process, so a
+# persistent historical gap doesn't spam the log once per candle during backfill.
+# Key: (symbol, timeframe, problem_string)
+_DATA_WARNING_CACHE: set[tuple[str, str, str]] = set()
+
 
 def _maybe_alert_htf_problem(d: Deps, symbol: str, timeframe: str, problems: list[str]) -> None:
     """Send admin alert for HTF data problem only once per unique problem."""
@@ -392,14 +397,18 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
             )
             _admin(d, msg)
             return approved
-        # For other issues, log and continue to allow tracking of open signals
+        # For other issues, log and continue to allow tracking of open signals.
+        # Deduplicate so a persistent historical gap doesn't spam once per candle.
         details = "; ".join(problems)
-        logger.warning(
-            "Data issues for %s %s (proceeding anyway): %s",
-            event.symbol,
-            event.timeframe,
-            details,
-        )
+        warning_key = (event.symbol, event.timeframe, details)
+        if warning_key not in _DATA_WARNING_CACHE:
+            logger.warning(
+                "Data issues for %s %s (proceeding anyway): %s",
+                event.symbol,
+                event.timeframe,
+                details,
+            )
+            _DATA_WARNING_CACHE.add(warning_key)
 
     # open signals keep being tracked even while paused or filtered
     _resolve_open_signals(event, candles, d)
