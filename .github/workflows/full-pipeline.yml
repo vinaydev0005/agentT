@@ -1,4 +1,4 @@
-name: Full Pipeline: Download History → Seed → Learn
+name: "Full Pipeline: Download History → Seed → Learn"
 
 on:
   workflow_dispatch:
