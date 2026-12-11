@@ -127,6 +127,28 @@ def basis_offset(yahoo: pd.DataFrame, dukascopy: pd.DataFrame) -> float:
     return float((y - d).median())
 
 
+def _basis_is_sane(
+    symbol: str,
+    yahoo: pd.DataFrame | None,
+    dukascopy: pd.DataFrame | None,
+    offset: float,
+) -> bool:
+    """True when `offset` (Yahoo minus Dukascopy) is a plausible bid-to-mid shift.
+
+    Overlapping real sources differ by at most a few pips; anything above 5% of the
+    price level means the two series are on different scales, so a bogus offset must
+    never be blasted onto the archive and drive prices negative.
+    """
+    if offset == 0.0:
+        return True
+    if yahoo is None or yahoo.empty or dukascopy is None or dukascopy.empty:
+        return True
+    level = yahoo["close"].astype(float).median()
+    if level <= 0:
+        return True
+    return abs(offset) <= 0.05 * level
+
+
 def merge_frames(
     yahoo: pd.DataFrame | None,
     dukascopy: pd.DataFrame | None,
@@ -280,11 +302,18 @@ def _seed_one(
             offset = basis_offset(yahoo, dukascopy)
             save_basis(basis, offset, now)
         if offset is not None and offset != 0.0:
-            shifted = dukascopy.copy()
-            for col in ("open", "high", "low", "close"):
-                if col in shifted.columns:
-                    shifted[col] = shifted[col].astype(float) + offset
-            dukascopy = shifted
+            if not _basis_is_sane(symbol, yahoo, dukascopy, offset):
+                print(
+                    f"    {symbol}: persisted basis offset {offset:+.5f} implausible vs "
+                    f"Yahoo level — not applied"
+                )
+                offset = 0.0
+            if offset != 0.0:
+                shifted = dukascopy.copy()
+                for col in ("open", "high", "low", "close"):
+                    if col in shifted.columns:
+                        shifted[col] = shifted[col].astype(float) + offset
+                dukascopy = shifted
 
     merged = merge_frames(yahoo, dukascopy, existing, columns)
     if merged.empty:
@@ -374,8 +403,36 @@ def download_history(
     renamed = renamed.drop(columns=[c for c in renamed.columns if c.startswith(("bid_", "ask_"))])
     keep = [c for c in renamed.columns if c in ("open", "high", "low", "close", "volume")]
 
+    # Drop non-positive / NaN bars: corrupt Dukascopy payloads must never be staged.
+    ohlc_cols = [c for c in ("open", "high", "low", "close") if c in renamed.columns]
+    if ohlc_cols:
+        prices = renamed[ohlc_cols].astype(float)
+        before = len(renamed)
+        renamed = renamed[prices.gt(0).all(axis=1) & prices.notna().all(axis=1)].copy()
+        if len(renamed) < before:
+            print(f"    {symbol}: dropped {before - len(renamed)} non-positive/NaN bar(s)")
+    if renamed.empty:
+        raise DataUnavailableError(f"Dukascopy produced no usable bars for {duk_symbol}")
+
+    # Scale guard: Dukascopy prices must overlap Yahoo's mid within a 2x band.
+    # Anything wider means the two series are on different scales (corrupt source);
+    # refuse to stage it so garbage can never reach the archive.
+    if not yahoo.empty:
+        y_level = float(yahoo["close"].astype(float).median())
+        d_level = float(renamed["close"].astype(float).median())
+        if y_level > 0 and not (0.5 * y_level < d_level < 2.0 * y_level):
+            raise DataUnavailableError(
+                f"Dukascopy scale ({d_level:.4f}) mismatches Yahoo mid ({y_level:.4f}) "
+                f"for {duk_symbol}; refusing to stage corrupt data"
+            )
+
     # Persist / refresh the basis offset against Yahoo's mid (one request).
     offset = basis_offset(yahoo, renamed) if not yahoo.empty else 0.0
+    if offset != 0.0 and not _basis_is_sane(symbol, yahoo, renamed, offset):
+        print(
+            f"    {symbol}: basis offset {offset:+.5f} implausible vs Yahoo level — not persisted"
+        )
+        offset = 0.0
     save_basis(_basis_path(data_dir, symbol), offset, now)
 
     # Now stage the raw Dukascopy bid series in plain column shape. Prices are
