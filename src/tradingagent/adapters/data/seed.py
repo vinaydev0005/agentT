@@ -299,13 +299,21 @@ def _seed_one(
                 symbol, "15m", YAHOO_SEED_DAYS, get=get, symbol_map=symbol_map, end=now
             )
         if offset is None and yahoo is not None and not yahoo.empty:
-            offset = basis_offset(yahoo, dukascopy)
-            save_basis(basis, offset, now)
+            computed = basis_offset(yahoo, dukascopy)
+            if _basis_is_sane(symbol, yahoo, dukascopy, computed):
+                offset = computed
+                save_basis(basis, offset, now)
+            else:
+                print(
+                    f"    {symbol}: computed basis offset {computed:+.5f} implausible vs "
+                    f"Yahoo level — not persisted"
+                )
+                offset = 0.0
         if offset is not None and offset != 0.0:
             if not _basis_is_sane(symbol, yahoo, dukascopy, offset):
                 print(
-                    f"    {symbol}: persisted basis offset {offset:+.5f} implausible vs "
-                    f"Yahoo level — not applied"
+                    f"    {symbol}: basis offset {offset:+.5f} implausible vs Yahoo "
+                    f"level — not applied"
                 )
                 offset = 0.0
             if offset != 0.0:
