@@ -1,0 +1,94 @@
+name: Full Pipeline: Download History → Seed → Learn
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 2 * * *"   # daily 02:00 UTC: refresh deep history, then learn
+
+permissions:
+  contents: read
+
+jobs:
+  download-all:
+    name: download-history ${{ matrix.symbol }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355   # under the 6h Actions cap
+    strategy:
+      fail-fast: false     # one symbol failing must not abort the others
+      matrix:
+        # EUR_USD first: it is tune_symbol and the ML bottleneck.
+        symbol: ["EUR_USD", "GBP_USD", "USD_JPY", "AUD_USD", "USD_CAD",
+                 "USD_CHF", "NZD_USD", "EUR_GBP", "EUR_JPY", "GBP_JPY",
+                 "AUD_JPY", "EUR_CHF", "GBP_CHF", "AUD_CHF", "NZD_JPY",
+                 "USD_SEK", "USD_NOK"]
+    env:
+      TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
+      OANDA_API_KEY: ${{ secrets.OANDA_API_KEY }}
+      OANDA_ACCOUNT_ID: ${{ secrets.OANDA_ACCOUNT_ID }}
+      ACCOUNT_EQUITY: ${{ secrets.ACCOUNT_EQUITY }}
+      HEALTHCHECK_URL: ${{ secrets.HEALTHCHECK_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: pip install -e ".[dev]"
+      - name: Download deep history for ${{ matrix.symbol }}
+        run: |
+          python -m tradingagent download-history --config-dir config \
+            --db data/agent.db --symbol "${{ matrix.symbol }}" --days 365 \
+            --max-minutes 330
+      - name: Upload staging artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-${{ matrix.symbol }}
+          path: |
+            data/history/${{ matrix.symbol }}_m1.csv
+            data/history/${{ matrix.symbol }}_15m.csv
+            data/history/${{ matrix.symbol }}_basis.json
+
+  seed-and-learn:
+    name: seed archive + run learning
+    needs: download-all
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID }}
+      OANDA_API_KEY: ${{ secrets.OANDA_API_KEY }}
+      OANDA_ACCOUNT_ID: ${{ secrets.OANDA_ACCOUNT_ID }}
+      ACCOUNT_EQUITY: ${{ secrets.ACCOUNT_EQUITY }}
+      HEALTHCHECK_URL: ${{ secrets.HEALTHCHECK_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: pip install -e ".[dev]"
+      - name: Download all staging artifacts
+        run: |
+          for sym in EUR_USD GBP_USD USD_JPY AUD_USD USD_CAD USD_CHF \
+                     NZD_USD EUR_GBP EUR_JPY GBP_JPY AUD_JPY EUR_CHF \
+                     GBP_CHF AUD_CHF NZD_JPY USD_SEK USD_NOK; do
+            mkdir -p data/history
+            gh run download --name "staging-${sym}" --dir data/history \
+              --repo "${{ github.repository }}" || true
+          done
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Seed the archive for all pairs (min 365 days)
+        run: |
+          python -m tradingagent seed --config-dir config \
+            --db data/agent.db --min-days 365
+      - name: Run learning cycle (skip tuning, no Telegram notify)
+        run: |
+          python -m tradingagent learn --skip-tuning --no-notify \
+            --config-dir config --db data/agent.db || true
