@@ -434,7 +434,7 @@ def test_download_history_uses_bid_for_offset_not_ask(tmp_path: Path) -> None:
     assert abs(basis["offset"] - 0.05) < 1e-9
 
 
-def test_download_history_raises_when_dukascopy_empty(tmp_path: Path) -> None:
+def test_download_history_dukascopy_empty_falls_back_to_yahoo_only(tmp_path: Path) -> None:
     def download(
         sym: str,
         s: datetime,
@@ -450,14 +450,78 @@ def test_download_history_raises_when_dukascopy_empty(tmp_path: Path) -> None:
             complete=True,
         )
 
-    with pytest.raises(DataUnavailableError):
-        download_history(
-            SYMBOL,
-            days=1,
-            now=datetime(2024, 1, 3, tzinfo=UTC),
-            data_dir=tmp_path / "data",
-            download=download,
+    summary = download_history(
+        SYMBOL,
+        days=1,
+        now=datetime(2024, 1, 3, tzinfo=UTC),
+        data_dir=tmp_path / "data",
+        download=download,
+    )
+    # Empty Dukascopy result no longer crashes; fallback to Yahoo-only seed.
+    assert isinstance(summary, DownloadSummary)
+    assert "Yahoo-only seed will be used" in summary.summary
+
+
+def test_download_history_scale_mismatch_falls_back_to_yahoo_only(tmp_path: Path) -> None:
+    """Dukascook scale mismatch with Yahoo mid no longer crashes —
+    the pipeline falls back to Yahoo-only seed for that symbol."""
+    duk = pd.DataFrame(
+        {
+            "bid_open": [10000.0, 20000.0],
+            "bid_high": [10001.0, 20001.0],
+            "bid_low": [9999.0, 19999.0],
+            "bid_close": [10000.0, 20000.0],
+            "ask_open": [10000.1, 20000.1],
+            "ask_high": [10001.1, 20001.1],
+            "ask_low": [9999.1, 19999.1],
+            "ask_close": [10000.1, 20000.1],
+            "volume": [100.0, 200.0],
+        },
+        index=pd.DatetimeIndex(["2024-01-02 00:00", "2024-01-02 00:15"], tz="UTC"),
+    )
+
+    def download(
+        sym: str,
+        s: datetime,
+        e: datetime,
+        dest: Path | None = None,
+        max_minutes: float | None = None,
+    ) -> DownloadResult:
+        return DownloadResult(
+            frame=duk,
+            hours_fetched=1,
+            hours_empty=0,
+            hours_failed=0,
+            complete=False,
         )
+
+    yahoo_level = 1.1  # normal forex price
+
+    class _YahooGet:
+        def __call__(self, url: str, headers) -> tuple[int, str]:
+            stamps = [int(ts.timestamp()) for ts in duk.index]
+            quote = {k: [yahoo_level] * len(duk) for k in ("open", "high", "low", "close")}
+            quote["volume"] = [50.0] * len(duk)
+            body = {
+                "chart": {
+                    "result": [{"timestamp": stamps, "indicators": {"quote": [quote]}}],
+                    "error": None,
+                }
+            }
+            return 200, json.dumps(body)
+
+    data_dir = tmp_path / "data"
+    summary = download_history(
+        SYMBOL,
+        days=1,
+        now=datetime(2024, 1, 3, tzinfo=UTC),
+        data_dir=data_dir,
+        download=download,
+        get=_YahooGet(),
+    )
+    # Scale mismatch skips Dukascook staging; Yahoo-only seed proceeds.
+    assert isinstance(summary, DownloadSummary)
+    assert "Yahoo-only seed will be used" in summary.summary
 
 
 def test_download_history_partial_stages_and_does_not_raise(tmp_path: Path) -> None:
