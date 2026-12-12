@@ -397,7 +397,18 @@ def download_history(
     )
     m1 = result.frame
     if m1.empty:
-        raise DataUnavailableError(f"Dukascopy returned no bars for {duk_symbol}")
+        # Dukascopy returned no bars at all: not usable, but don't crash —
+        # Yahoo-only seed can still proceed.
+        print(f"    {symbol}: Dukascopy returned no bars — Yahoo-only seed will be used")
+        save_basis(_basis_path(data_dir, symbol), 0.0, now)
+        complete_tag = "" if result.complete else " - re-run to continue"
+        summary = (
+            f"{symbol}: no Dukascook bars "
+            f"({result.hours_fetched} hours fetched, {result.hours_empty} empty, "
+            f"{result.hours_failed} failed{complete_tag}); "
+            f"Yahoo-only seed will be used"
+        )
+        return DownloadSummary(summary=summary, complete=False)
     m15 = resample_ohlc(m1, "15m")
     renamed = m15.copy()
     for src, dst in (
@@ -419,20 +430,33 @@ def download_history(
         renamed = renamed[prices.gt(0).all(axis=1) & prices.notna().all(axis=1)].copy()
         if len(renamed) < before:
             print(f"    {symbol}: dropped {before - len(renamed)} non-positive/NaN bar(s)")
-    if renamed.empty:
-        raise DataUnavailableError(f"Dukascopy produced no usable bars for {duk_symbol}")
 
     # Scale guard: Dukascopy prices must overlap Yahoo's mid within a 2x band.
     # Anything wider means the two series are on different scales (corrupt source);
-    # refuse to stage it so garbage can never reach the archive.
-    if not yahoo.empty:
+    # refuse to stage it so garbage can never reach the archive. When Dukascook
+    # data is unusable, fall back to Yahoo-only seeding instead of crashing.
+    dukascook_usable = not renamed.empty
+    if dukascook_usable and not yahoo.empty:
         y_level = float(yahoo["close"].astype(float).median())
         d_level = float(renamed["close"].astype(float).median())
         if y_level > 0 and not (0.5 * y_level < d_level < 2.0 * y_level):
-            raise DataUnavailableError(
-                f"Dukascopy scale ({d_level:.4f}) mismatches Yahoo mid ({y_level:.4f}) "
-                f"for {duk_symbol}; refusing to stage corrupt data"
+            print(
+                f"    {symbol}: Dukascook scale ({d_level:.4f}) mismatches Yahoo mid "
+                f"({y_level:.4f}) — skipping Dukascook staging, Yahoo-only seed will be used"
             )
+            dukascook_usable = False
+            renamed = renamed.iloc[0:0]
+
+    if not dukascook_usable:
+        save_basis(_basis_path(data_dir, symbol), 0.0, now)
+        complete_tag = "" if result.complete else " - re-run to continue"
+        summary = (
+            f"{symbol}: no usable Dukascook bars "
+            f"({result.hours_fetched} hours fetched, {result.hours_empty} empty, "
+            f"{result.hours_failed} failed{complete_tag}); "
+            f"Yahoo-only seed will be used"
+        )
+        return DownloadSummary(summary=summary, complete=False)
 
     # Persist / refresh the basis offset against Yahoo's mid (one request).
     offset = basis_offset(yahoo, renamed) if not yahoo.empty else 0.0
