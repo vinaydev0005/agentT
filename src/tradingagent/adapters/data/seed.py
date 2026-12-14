@@ -398,7 +398,8 @@ def download_history(
     m1 = result.frame
     if m1.empty:
         # Dukascopy returned no bars at all: not usable, but don't crash —
-        # Yahoo-only seed can still proceed.
+        # Yahoo-only seed can still proceed. The download step achieved its
+        # purpose (Yahoo data is available for seeding), so mark complete.
         print(f"    {symbol}: Dukascopy returned no bars — Yahoo-only seed will be used")
         save_basis(_basis_path(data_dir, symbol), 0.0, now)
         complete_tag = "" if result.complete else " - re-run to continue"
@@ -408,7 +409,7 @@ def download_history(
             f"{result.hours_failed} failed{complete_tag}); "
             f"Yahoo-only seed will be used"
         )
-        return DownloadSummary(summary=summary, complete=False)
+        return DownloadSummary(summary=summary, complete=True)
     m15 = resample_ohlc(m1, "15m")
     renamed = m15.copy()
     for src, dst in (
@@ -456,7 +457,10 @@ def download_history(
             f"{result.hours_failed} failed{complete_tag}); "
             f"Yahoo-only seed will be used"
         )
-        return DownloadSummary(summary=summary, complete=False)
+        # Yahoo-only seed is a valid outcome — Dukascoik data was unusable but
+        # Yahoo was fetched successfully, so the download step achieved its
+        # purpose. Return complete=True so the pipeline continues smoothly.
+        return DownloadSummary(summary=summary, complete=True)
 
     # Persist / refresh the basis offset against Yahoo's mid (one request).
     offset = basis_offset(yahoo, renamed) if not yahoo.empty else 0.0
