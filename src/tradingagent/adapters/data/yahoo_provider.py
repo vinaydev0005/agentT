@@ -38,6 +38,23 @@ def chart_url(symbol: str, interval: str, range_name: str) -> str:
     return f"{BASE_URL}/{ticker}?{urlencode(params)}"
 
 
+def chart_url_range(symbol: str, interval: str, period1: int, period2: int) -> str:
+    """The Yahoo chart URL for an arbitrary start/end window (Unix seconds).
+
+    Yahoo's chart endpoint accepts `period1`/`period2` instead of `range`, letting us
+    page through history in 60-day chunks to reach deep history (e.g. 365 days) that a
+    single `range=1mo` request cannot serve for the 15m interval.
+    """
+    params = {
+        "interval": interval,
+        "period1": str(period1),
+        "period2": str(period2),
+        "includePrePost": "false",
+    }
+    ticker = quote(symbol, safe="=")
+    return f"{BASE_URL}/{ticker}?{urlencode(params)}"
+
+
 def to_yahoo_symbol(symbol: str, overrides: dict[str, str] | None = None) -> str:
     """EUR_USD -> EURUSD=X (override per symbol if Yahoo uses another ticker)."""
     if overrides and symbol in overrides:

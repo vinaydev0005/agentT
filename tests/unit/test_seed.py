@@ -267,13 +267,10 @@ def test_shifted_dukascopy_lands_on_yahoo_scale() -> None:
     assert (diffs <= 1.0 + 1e-9).all()
 
 
-def test_download_history_stages_bid_ohlc_and_writes_basis(tmp_path: Path) -> None:
-    """download_history stages Dukascopy bid OHLC as plain columns and persists the basis offset.
-
-    Covers the uncovered command path: Dukascopy M1 carries only bid/ask OHLC; the staging
-    file must hold the **bid** series renamed to the archive's plain shape plus volume, and the
-    basis offset must be computed against Yahoo's mid from that renamed frame.
-    """
+def test_download_history_staging_holds_yahoo_mid_scale_and_writes_basis(tmp_path: Path) -> None:
+    """download_history stages chunked Yahoo deep history as plain columns (mid scale),
+    persists the basis offset, and always writes a staging file even when Dukascopy
+    is unavailable."""
 
     # Stubbed Dukascopy download: returns bid/ask M1 for symbol EURUSD (no underscore).
     duk = pd.DataFrame(
@@ -348,22 +345,22 @@ def test_download_history_stages_bid_ohlc_and_writes_basis(tmp_path: Path) -> No
     assert seen_symbols == ["EURUSD"]
     staging = data_dir / "history" / "EUR_USD_15m.csv"
     staged = pd.read_csv(staging, index_col=["time"], parse_dates=["time"])
-    # Plain columns only: bid OHLC renamed, ask dropped (order is not significant).
+    # Plain columns only: Yahoo OHLC in archive shape, no bid_/ask_ prefixed columns.
     assert set(staged.columns) == {"open", "high", "low", "close", "volume"}
-    # Values are the bid series (not the ask), unshifted.
-    assert staged["close"].tolist() == pytest.approx([1.1000, 1.1001])
-    assert staged["open"].tolist() == pytest.approx([1.0999, 1.1000])
+    # Values are Yahoo mid series (staging holds Yahoo deep history).
+    assert staged["close"].tolist() == pytest.approx([1.1010, 1.1011])
+    assert staged["open"].tolist() == pytest.approx([1.1010, 1.1011])
     assert "bid_close" not in staged.columns and "ask_close" not in staged.columns
     # Basis file written with the offset vs Yahoo mid (convention: amount to ADD
-    # to the Dukascopy bid series to reach Yahoo's mid scale: y - d).
+    # to a Dukascopy bid series to reach Yahoo's mid scale: y - d).
     basis = json.loads((data_dir / "history" / "EUR_USD_basis.json").read_text())
-    assert abs(basis["offset"] - 0.001) < 1e-9  # y - d = 0.001 (bid vs mid)
+    assert abs(basis["offset"] - 0.001) < 1e-9  # y - d = 0.001 (mid vs bid)
     assert "computed_at" in basis
-    # One Yahoo request made.
+    # One Yahoo request made (one chunk spanning the requested days).
     assert len(requests) == 1
     assert "EURUSD=X" in requests[0][0]
-    # Summary line states which way the offset points.
-    assert summary is not None and "added to the Dukascopy bid series" in str(summary)
+    # Summary line states staging was written from Yahoo chunks.
+    assert summary is not None and "wrote 2 15m bars" in str(summary)
 
 
 def test_download_history_uses_bid_for_offset_not_ask(tmp_path: Path) -> None:
@@ -434,7 +431,33 @@ def test_download_history_uses_bid_for_offset_not_ask(tmp_path: Path) -> None:
     assert abs(basis["offset"] - 0.05) < 1e-9
 
 
-def test_download_history_dukascopy_empty_falls_back_to_yahoo_only(tmp_path: Path) -> None:
+def test_download_history_dukascopy_empty_staging_still_has_yahoo(tmp_path: Path) -> None:
+    """When Dukascopy returns no bars, Yahoo chunk data is still staged so seed-and-learn
+    never sees 'no staging file'. Basis is 0.0 and summary says Yahoo-only."""
+
+    yahoo = pd.DataFrame(
+        {
+            "open": [1.1010, 1.1011],
+            "high": [1.1011, 1.1012],
+            "low": [1.1009, 1.1010],
+            "close": [1.1010, 1.1011],
+            "volume": [50.0, 50.0],
+        },
+        index=pd.DatetimeIndex(["2024-01-02 00:00", "2024-01-02 00:15"], tz="UTC"),
+    )
+
+    def get(url: str, headers) -> tuple[int, str]:
+        stamps = [int(ts.timestamp()) for ts in yahoo.index]
+        quote = {k: [float(v) for v in yahoo[k]] for k in ("open", "high", "low", "close")}
+        quote["volume"] = [float(v) for v in yahoo["volume"]]
+        body = {
+            "chart": {
+                "result": [{"timestamp": stamps, "indicators": {"quote": [quote]}}],
+                "error": None,
+            }
+        }
+        return 200, json.dumps(body)
+
     def download(
         sym: str,
         s: datetime,
@@ -450,21 +473,31 @@ def test_download_history_dukascopy_empty_falls_back_to_yahoo_only(tmp_path: Pat
             complete=True,
         )
 
+    data_dir = tmp_path / "data"
     summary = download_history(
         SYMBOL,
         days=1,
         now=datetime(2024, 1, 3, tzinfo=UTC),
-        data_dir=tmp_path / "data",
+        data_dir=data_dir,
+        get=get,
         download=download,
     )
-    # Empty Dukascopy result no longer crashes; fallback to Yahoo-only seed.
+
+    staging = data_dir / "history" / "EUR_USD_15m.csv"
+    assert staging.is_file()
+    staged = pd.read_csv(staging, index_col=["time"], parse_dates=["time"])
+    assert len(staged) == 2
+    assert staged["close"].tolist() == pytest.approx([1.1010, 1.1011])
+    basis = json.loads((data_dir / "history" / "EUR_USD_basis.json").read_text())
+    assert abs(basis["offset"]) < 1e-9  # no Dukascopy data → 0.0 offset
     assert isinstance(summary, DownloadSummary)
-    assert "Yahoo-only seed will be used" in summary.summary
+    assert "Yahoo-only" in summary.summary
 
 
-def test_download_history_scale_mismatch_falls_back_to_yahoo_only(tmp_path: Path) -> None:
-    """Dukascook scale mismatch with Yahoo mid no longer crashes —
-    the pipeline falls back to Yahoo-only seed for that symbol."""
+def test_download_history_scale_mismatch_yahoo_staged_anyway(tmp_path: Path) -> None:
+    """Even when Dukascopy scale mismatches Yahoo, Yahoo chunk data is still staged.
+    Basis offset is 0.0 and summary reports Yahoo-only path."""
+
     duk = pd.DataFrame(
         {
             "bid_open": [10000.0, 20000.0],
@@ -519,14 +552,21 @@ def test_download_history_scale_mismatch_falls_back_to_yahoo_only(tmp_path: Path
         download=download,
         get=_YahooGet(),
     )
-    # Scale mismatch skips Dukascook staging; Yahoo-only seed proceeds.
+
+    staging = data_dir / "history" / "EUR_USD_15m.csv"
+    assert staging.is_file()
+    staged = pd.read_csv(staging, index_col=["time"], parse_dates=["time"])
+    assert len(staged) == 2
+    basis = json.loads((data_dir / "history" / "EUR_USD_basis.json").read_text())
+    assert abs(basis["offset"]) < 1e-9  # Dukascopy not usable → 0.0 offset
     assert isinstance(summary, DownloadSummary)
-    assert "Yahoo-only seed will be used" in summary.summary
+    assert "Yahoo-only" in summary.summary
 
 
 def test_download_history_partial_stages_and_does_not_raise(tmp_path: Path) -> None:
-    """A partial download (some hours failed) stages what it got and does not raise;
-    the summary line reports the failure and the re-run hint.
+    """A partial Dukascopy download never stops staging: Yahoo chunk data is still
+    written to staging and the summary reports Yahoo chunks only (Dukascopy is
+    best-effort, never a blocker).
     """
     duk = pd.DataFrame(
         {
@@ -591,36 +631,43 @@ def test_download_history_partial_stages_and_does_not_raise(tmp_path: Path) -> N
         download=download,
     )
 
-    # Does not raise; stages the partial result.
+    # Does not raise; stages the Yahoo result even though Dukascopy was partial.
     staging = data_dir / "history" / "EUR_USD_15m.csv"
     assert staging.is_file()
     staged = pd.read_csv(staging, index_col=["time"], parse_dates=["time"])
     assert len(staged) == 2
-    # Summary reports the truth: fetched, empty, failed, and the re-run hint.
-    assert "3 failed" in str(summary)
-    assert "re-run to continue" in str(summary)
+    assert staged["close"].tolist() == pytest.approx([1.1010, 1.1011])
+    # Summary reports Yahoo chunks only — Dukascopy failures are internal prints,
+    # and since the Yahoo chunk succeeded, complete=True.
+    assert summary is not None
+    assert summary.complete is True
+    assert "wrote 2 15m bars" in str(summary)
+
+    # And the basis file is always persisted (offset 0.0 when Dukascopy unusable).
+    basis = json.loads((data_dir / "history" / "EUR_USD_basis.json").read_text())
+    assert "offset" in basis
 
 
-def test_seed_archive_uses_persisted_basis_for_dukascopy_only_bar(tmp_path: Path) -> None:
-    """Finding 2: seed_archive honours a pre-written basis file for Dukascopy-only bars.
+def test_seed_archive_merges_yahoo_mid_scale_staging(tmp_path: Path) -> None:
+    """Staging now holds Yahoo mid-scale data, so seed_archive merges it directly
+    with no basis shift applied. Archive-only bars are kept; staging adds its
+    only bars; overlapping bars come from staging (Yahoo wins the overlap).
 
-    Pre-write `data/history/EUR_USD_15m.csv` (Dukascopy staging) with a bar outside
-    Yahoo's window plus an overlapping bar; pre-write `data/history/EUR_USD_basis.json`.
-    Stub Yahoo to return the overlapping bar at mid.
-    Assert the Dukascopy-only bar shifts onto Yahoo's mid scale and Yahoo wins the overlap.
-    """
-    from tradingagent.adapters.data.seed import _basis_path, save_basis
-
+    This replaces the old Finding-2 behaviour where Dukascopy bid-scale staging
+    needed a persisted basis shift onto Yahoo's mid scale."""
     data_dir = tmp_path / "data"
     history = data_dir / "history"
     history.mkdir(parents=True, exist_ok=True)
 
     now = datetime(2025, 1, 2, 12, 0, tzinfo=UTC)
+    archive_only = pd.Timestamp("2024-06-01 09:00", tz="UTC")
     overlap = pd.Timestamp("2025-01-02 09:00", tz="UTC")
-    only_bar = pd.Timestamp("2024-06-01 09:00", tz="UTC")
+    staging_only = pd.Timestamp("2025-03-01 09:00", tz="UTC")
 
-    # Pre-write the staging file: Dukascopy bid bars below Yahoo's mid scale.
-    staging_frame = pd.DataFrame(
+    # Pre-write the archive: two bars spanning >1 day so it is NOT short
+    # (span_days >= min_days) when min_days=1. Bar only the archive holds.
+    archive = CandleArchive(tmp_path / "candles")
+    archive_frame = pd.DataFrame(
         {
             "open": [1.0999, 1.0999],
             "high": [1.1001, 1.1001],
@@ -628,74 +675,66 @@ def test_seed_archive_uses_persisted_basis_for_dukascopy_only_bar(tmp_path: Path
             "close": [1.1000, 1.1000],
             "volume": [100.0, 100.0],
         },
-        index=pd.DatetimeIndex([only_bar, overlap], tz="UTC"),
+        index=pd.DatetimeIndex(["2024-05-31 09:00", archive_only], tz="UTC"),
+    )
+    archive.seed(SYMBOL, "15m", archive_frame)
+
+    # Pre-write staging: Yahoo mid-scale bars (one overlapping nothing in the
+    # archive's range boundary issue — here one at `overlap` mid 1.1010 plus a
+    # staging-only bar at `staging_only`).
+    staging_frame = pd.DataFrame(
+        {
+            "open": [1.1009, 1.1019],
+            "high": [1.1011, 1.1021],
+            "low": [1.1007, 1.1017],
+            "close": [1.1010, 1.1020],
+            "volume": [50.0, 50.0],
+        },
+        index=pd.DatetimeIndex([overlap, staging_only], tz="UTC"),
     )
     save_candles(staging_frame, history / f"{SYMBOL}_15m.csv")
-    # Pre-write the basis file (convention: amount to ADD to bid to reach mid).
-    save_basis(_basis_path(data_dir, SYMBOL), 0.001, now)
 
-    # Stub Yahoo: returns only the overlapping bar at mid (1.1010), not forming.
-    yahoo = pd.DataFrame(
-        {
-            "open": [1.1009],
-            "high": [1.1011],
-            "low": [1.1007],
-            "close": [1.1010],
-            "volume": [50.0],
-        },
-        index=pd.DatetimeIndex([overlap], tz="UTC"),
-    )
+    # Stub Yahoo: must NOT be fetched since archive is long and staging exists.
     requests: list = []
 
     def get(url: str, headers) -> tuple[int, str]:
         requests.append((url, dict(headers)))
-        stamps = [int(ts.timestamp()) for ts in yahoo.index]
-        quote = {k: [float(v) for v in yahoo[k]] for k in ("open", "high", "low", "close")}
-        quote["volume"] = [float(v) for v in yahoo["volume"]]
-        body = {
-            "chart": {
-                "result": [{"timestamp": stamps, "indicators": {"quote": [quote]}}],
-                "error": None,
-            }
-        }
-        return 200, json.dumps(body)
+        raise AssertionError("Yahoo must not be fetched when archive is long and staging exists")
 
-    archive = CandleArchive(tmp_path / "candles")
     seed_archive(
         [SYMBOL],
         archive,
         data_dir,
-        min_days=45,
+        min_days=1,
         now=now,
         get=get,
     )
 
     loaded = archive.load(SYMBOL, "15m")
-    # Dukascopy-only bar shifted by the persisted +0.001: 1.1009 -> 1.1010 (on mid scale).
-    assert loaded.loc[only_bar, "close"] == pytest.approx(1.1010)
-    # Overlapping bar: Yahoo wins the overlap -> 1.1010.
+    # Archive-only bar kept.
+    assert loaded.loc[archive_only, "close"] == pytest.approx(1.1000)
+    # Staging overlap bar added (Yahoo mid-scale, no basis shift applied).
     assert loaded.loc[overlap, "close"] == pytest.approx(1.1010)
-    assert len(loaded) == 2
-    assert len(requests) == 1  # exactly one Yahoo request.
+    # Staging-only bar added.
+    assert loaded.loc[staging_only, "close"] == pytest.approx(1.1020)
+    assert len(loaded) == 4
+    assert len(requests) == 0  # no Yahoo fetch needed
 
 
-def test_seed_archive_fetchs_yahoo_when_staging_without_basis(tmp_path: Path) -> None:
-    """Finding 3: long archive + staging file + NO basis file -> still shifts onto Yahoo's mid.
+def test_seed_archive_staging_merges_without_basis_file(tmp_path: Path) -> None:
+    """Staging already holds Yahoo mid-scale data, so seed_archive merges staging
+    directly without needing a basis file at all.
 
-    The seeder takes the "not short" branch (archive already long enough), so no Yahoo
-    frame is fetched initially. With a staging file but no basis file, `_seed_one` fetches
-    Yahoo once to compute and persist the offset, then shifts the Dukascopy-only bars onto
-    Yahoo's mid scale. The basis file is written afterwards.
-    """
+    Replaces old Finding-3 behaviour (Dukascopy staging shifted onto Yahoo mid
+    via a computed basis). Now no basis shift is ever applied to staging."""
     data_dir = tmp_path / "data"
     history = data_dir / "history"
     history.mkdir(parents=True, exist_ok=True)
 
     now = datetime(2025, 1, 2, 12, 0, tzinfo=UTC)
-    only_bar = pd.Timestamp("2024-03-01 09:00", tz="UTC")
+    staging_bar = pd.Timestamp("2025-01-02 09:00", tz="UTC")
 
-    # Pre-write a LONG archive spanning several days (satisfies min_days=1 -> not short,
-    # so no Yahoo frame is fetched in the initial branch).
+    # Pre-write a LONG archive spanning several days (not short).
     archive = CandleArchive(tmp_path / "candles")
     long_ts = pd.date_range("2024-11-01", periods=300, freq="15min", tz="UTC")
     long_frame = pd.DataFrame(
@@ -710,23 +749,8 @@ def test_seed_archive_fetchs_yahoo_when_staging_without_basis(tmp_path: Path) ->
     )
     archive.seed(SYMBOL, "15m", long_frame)
 
-    # Dukascopy staging bar far outside any Yahoo fetch; mid is 1.1010 elsewhere.
+    # Staging bar at Yahoo mid scale (1.1010). Deliberately NO basis file.
     staging_frame = pd.DataFrame(
-        {
-            "open": [1.0999],
-            "high": [1.1001],
-            "low": [1.0997],
-            "close": [1.1000],
-            "volume": [100.0],
-        },
-        index=pd.DatetimeIndex([only_bar], tz="UTC"),
-    )
-    save_candles(staging_frame, history / f"{SYMBOL}_15m.csv")
-    # Deliberately NO basis file written yet.
-
-    # Stub Yahoo: one bar overlapping the staging bar at mid 1.1010, so the offset is +0.001.
-    overlap = pd.Timestamp("2024-03-01 09:00", tz="UTC")
-    yahoo = pd.DataFrame(
         {
             "open": [1.1009],
             "high": [1.1011],
@@ -734,22 +758,18 @@ def test_seed_archive_fetchs_yahoo_when_staging_without_basis(tmp_path: Path) ->
             "close": [1.1010],
             "volume": [50.0],
         },
-        index=pd.DatetimeIndex([overlap], tz="UTC"),
+        index=pd.DatetimeIndex([staging_bar], tz="UTC"),
     )
+    save_candles(staging_frame, history / f"{SYMBOL}_15m.csv")
+    basis_path = history / f"{SYMBOL}_basis.json"
+    assert not basis_path.is_file()  # none pre-written
+
+    # Stub Yahoo: must NOT be fetched since archive long & staging present.
     requests: list = []
 
     def get(url: str, headers) -> tuple[int, str]:
         requests.append((url, dict(headers)))
-        stamps = [int(ts.timestamp()) for ts in yahoo.index]
-        quote = {k: [float(v) for v in yahoo[k]] for k in ("open", "high", "low", "close")}
-        quote["volume"] = [float(v) for v in yahoo["volume"]]
-        body = {
-            "chart": {
-                "result": [{"timestamp": stamps, "indicators": {"quote": [quote]}}],
-                "error": None,
-            }
-        }
-        return 200, json.dumps(body)
+        raise AssertionError("Yahoo must not be fetched when archive is long and staging exists")
 
     seed_archive(
         [SYMBOL],
@@ -761,13 +781,9 @@ def test_seed_archive_fetchs_yahoo_when_staging_without_basis(tmp_path: Path) ->
     )
 
     loaded = archive.load(SYMBOL, "15m")
-    # Dukascopy-only bar shifted onto Yahoo's mid scale: 1.1000 + 0.001 = 1.1010.
-    assert loaded.loc[only_bar, "close"] == pytest.approx(1.1010)
-    # Basis file written afterwards by the recovery path.
-    basis_path = history / f"{SYMBOL}_basis.json"
-    assert basis_path.is_file()
-    assert abs(json.loads(basis_path.read_text())["offset"] - 0.001) < 1e-6
-    assert len(requests) == 1  # exactly one Yahoo request on the recovery path.
+    # Staging bar merged as-is (Yahoo mid-scale, no basis shift): 1.1010 stays 1.1010.
+    assert loaded.loc[staging_bar, "close"] == pytest.approx(1.1010)
+    assert len(requests) == 0  # no Yahoo request at all
 
 
 def test_cli_download_history_incomplete_exits_nonzero_and_prints_incomplete(
