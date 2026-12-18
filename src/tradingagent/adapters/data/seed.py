@@ -37,6 +37,9 @@ from tradingagent.fx.pips import default_spec, price_to_pips
 from tradingagent.utils.timeutils import drop_forming_candle, ensure_utc
 
 YAHOO_SEED_DAYS = 60
+# Approximate 15m bars per calendar day across trading sessions (used for the
+# coverage estimate shown in the download summary).
+YAHOO_BARS_PER_DAY = 96  # 24h * 4 (conservative upper bound for 15m coverage)
 STAGING_SUFFIX = "_15m.csv"
 BASIS_SUFFIX = "_basis.json"
 M1_SUFFIX = "_m1.csv"
@@ -238,6 +241,51 @@ def _archive_span_days(archive: CandleArchive, symbol: str, timeframe: str) -> i
     return 0
 
 
+def _download_progress_path(data_dir: Path, symbol: str) -> Path:
+    """Manifest file recording per-symbol deep-history download progress.
+
+    Written after every chunk so an operator can inspect (or a later run can
+    resume from) exactly how much of the requested span is covered, how many
+    chunks succeeded / failed, and which date ranges remain.
+    """
+    _validate_symbol(symbol)
+    return Path(data_dir) / "history" / f"{symbol}_download_progress.json"
+
+
+def _write_download_progress(
+    path: Path,
+    symbol: str,
+    start: datetime,
+    end: datetime,
+    days_requested: int,
+    chunks: list[dict[str, object]],
+    chunks_ok: int,
+    chunks_failed: int,
+    complete: bool,
+) -> None:
+    """Persist the download progress manifest as JSON."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    first = datetime.fromisoformat(str(chunks[0]["start"])) if chunks else start
+    last = datetime.fromisoformat(str(chunks[-1]["end"])) if chunks else start
+    days_covered = int((last - first).days) if chunks else 0
+    coverage_pct = round(days_covered / days_requested * 100, 1) if days_requested else 0.0
+    payload = {
+        "symbol": symbol,
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "days_requested": days_requested,
+        "days_covered": days_covered,
+        "coverage_pct": coverage_pct,
+        "remaining_days": max(days_requested - days_covered, 0),
+        "chunks_ok": chunks_ok,
+        "chunks_failed": chunks_failed,
+        "chunks_total": len(chunks),
+        "complete": complete,
+        "chunks": chunks,
+    }
+    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
 def seed_archive(
     symbols: list[str],
     archive: CandleArchive,
@@ -379,13 +427,20 @@ def download_history(
 
     # ------------------------------------------------------------------
     # Chunked Yahoo deep-history download: 60-day windows until `days` covered
+    # Each chunk is its own [start, end] window (the earlier bug reused `now`
+    # as every chunk's end, so Yahoo rejected wide overlapping ranges with
+    # 422 Unprocessable Entity and nothing past 60 days could ever download).
     # ------------------------------------------------------------------
     yahoo_chunks: list[pd.DataFrame] = []
+    chunk_records: list[dict[str, object]] = []
     chunks_ok = 0
     chunks_failed = 0
+    total_chunks = 0
     chunk_start = start
     while chunk_start < end:
         chunk_end = min(chunk_start + timedelta(days=chunk_days), end)
+        total_chunks += 1
+        chunk_index = total_chunks
         try:
             frame = fetch_yahoo_window(
                 symbol,
@@ -398,16 +453,64 @@ def download_history(
             )
         except DataUnavailableError as exc:
             chunks_failed += 1
+            record = {
+                "index": chunk_index,
+                "start": chunk_start.isoformat(),
+                "end": chunk_end.isoformat(),
+                "bars": 0,
+                "status": "failed",
+                "error": str(exc),
+            }
+            chunk_records.append(record)
             print(
-                f"    {symbol}: Yahoo chunk {chunk_start.date()} -> {chunk_end.date()} "
-                f"failed: {exc}"
+                f"    {symbol}: chunk {chunk_index}/{total_chunks} "
+                f"{chunk_start.date()} -> {chunk_end.date()} failed: {exc}"
             )
             chunk_start = chunk_end
             continue
-        if not frame.empty:
+        bars = len(frame)
+        if bars:
             yahoo_chunks.append(frame)
             chunks_ok += 1
+            record = {
+                "index": chunk_index,
+                "start": chunk_start.isoformat(),
+                "end": chunk_end.isoformat(),
+                "bars": bars,
+                "status": "ok",
+            }
+        else:
+            record = {
+                "index": chunk_index,
+                "start": chunk_start.isoformat(),
+                "end": chunk_end.isoformat(),
+                "bars": 0,
+                "status": "empty",
+            }
+        chunk_records.append(record)
+        coverage_pct = round(chunks_ok / total_chunks * 100, 1) if total_chunks else 0.0
+        print(
+            f"    {symbol}: chunk {chunk_index}/{total_chunks} "
+            f"{chunk_start.date()} -> {chunk_end.date()} fetched {bars} bars "
+            f"(coverage {coverage_pct}%)"
+        )
         chunk_start = chunk_end
+
+    # Persist a progress manifest so the operator (and a retry) can see exactly
+    # how much of the requested span is covered and what remains.
+    progress_path = _download_progress_path(data_dir, symbol)
+    complete = chunks_failed == 0 and chunks_ok > 0
+    _write_download_progress(
+        progress_path,
+        symbol,
+        start,
+        end,
+        days,
+        chunk_records,
+        chunks_ok,
+        chunks_failed,
+        complete,
+    )
 
     if yahoo_chunks:
         yahoo = pd.concat(yahoo_chunks)
@@ -496,12 +599,15 @@ def download_history(
     # ------------------------------------------------------------------
     staging = _staging_path(data_dir, symbol)
     staging.parent.mkdir(parents=True, exist_ok=True)
+    coverage_pct = round(chunks_ok / total_chunks * 100, 1) if total_chunks else 0.0
+    remaining_days = max(days - chunks_ok * chunk_days, 0)
     if yahoo.empty:
         save_basis(_basis_path(data_dir, symbol), 0.0, now)
         return DownloadSummary(
             summary=(
                 f"{symbol}: Yahoo returned no bars across all chunks "
-                f"({chunks_ok} ok, {chunks_failed} failed); nothing staged"
+                f"({chunks_ok} ok, {chunks_failed} failed); nothing staged "
+                f"(coverage {coverage_pct}%, {remaining_days} days remaining)"
             ),
             complete=False,
         )
@@ -520,6 +626,8 @@ def download_history(
     summary = (
         f"{symbol}: wrote {len(yahoo)} 15m bars "
         f"({first.date()} -> {last.date()}) to {staging.name}; "
-        f"{chunks_ok} Yahoo chunk(s) ok{chunk_tag};{duk_tag}"
+        f"coverage {coverage_pct}% ({remaining_days} days remaining); "
+        f"{chunks_ok}/{total_chunks} Yahoo chunk(s) ok{chunk_tag};{duk_tag}"
+        f" progress: {progress_path.name}"
     )
     return DownloadSummary(summary=summary, complete=complete)
