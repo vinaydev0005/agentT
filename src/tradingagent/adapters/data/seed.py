@@ -8,6 +8,7 @@ The 1h file is always the resampling of the merged 15m, so the two timeframes ca
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -249,7 +250,15 @@ def _download_progress_path(data_dir: Path, symbol: str) -> Path:
     chunks succeeded / failed, and which date ranges remain.
     """
     _validate_symbol(symbol)
-    return Path(data_dir) / "history" / f"{symbol}_download_progress.json"
+    history_dir = Path(data_dir) / "history"
+    path = history_dir / f"{symbol}_download_progress.json"
+    # Confine the manifest path under data_dir/history so a symbol can never
+    # escape the intended directory (path traversal defense in depth).
+    resolved = os.path.realpath(path)
+    base = os.path.realpath(history_dir)
+    if not (resolved == base or resolved.startswith(base + os.sep)):
+        raise ValueError(f"download progress path escapes history dir: {path}")
+    return Path(resolved)
 
 
 def _write_download_progress(
