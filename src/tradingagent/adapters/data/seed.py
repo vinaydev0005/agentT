@@ -103,9 +103,13 @@ def fetch_yahoo_window(
     start_utc = ensure_utc(start) if start is not None else None
 
     if start_utc is not None:
-        # Arbitrary date window: page through deep history in periodic chunks
+        # Arbitrary date window: page through deep history in periodic chunks.
         period1 = int(start_utc.timestamp())
-        period2 = int(now.timestamp())
+        # period2 must be this chunk's end (not `now`), otherwise every chunk
+        # overlaps all the way to present and Yahoo rejects wide historical
+        # ranges with 422 Unprocessable Entity.
+        chunk_end = ensure_utc(end) if end is not None else now
+        period2 = int(chunk_end.timestamp())
         try:
             status, body = get(chart_url_range(ticker, interval, period1, period2), HEADERS)
         except Exception as exc:
