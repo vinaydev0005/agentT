@@ -36,7 +36,7 @@ class OverrideStore:
         try:
             mtime = self._path.stat().st_mtime
         except FileNotFoundError:
-            self._cache, self._mtime = json.loads(json.dumps(_EMPTY)), None
+            self._cache, self._mtime = cast(dict[str, Any], json.loads(json.dumps(_EMPTY))), None
             return self._cache
         if self._cache is None or mtime != self._mtime:
             data = json.loads(self._path.read_text(encoding="utf-8"))
