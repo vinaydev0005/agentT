@@ -461,20 +461,31 @@ def download_history(
                 start=chunk_start,
             )
         except DataUnavailableError as exc:
-            chunks_failed += 1
+            # Yahoo serves at most ~60 days of 15m data. A 422 on a historical
+            # chunk means Yahoo can't serve that far back — it's a known cap,
+            # not a failure. Older chunks will also 422, so stop the loop and
+            # don't count it as a failed chunk. Only real network errors count.
+            is_cap = "Unprocessable Entity" in str(exc) or "422" in str(exc)
+            status = "skipped (Yahoo cap)" if is_cap else "failed"
+            if not is_cap:
+                chunks_failed += 1
             record = {
                 "index": chunk_index,
                 "start": chunk_start.isoformat(),
                 "end": chunk_end.isoformat(),
                 "bars": 0,
-                "status": "failed",
+                "status": status,
                 "error": str(exc),
             }
             chunk_records.append(record)
             print(
                 f"    {symbol}: chunk {chunk_index}/{total_chunks} "
-                f"{chunk_start.date()} -> {chunk_end.date()} failed: {exc}"
+                f"{chunk_start.date()} -> {chunk_end.date()} {status}: {exc}"
             )
+            if is_cap:
+                # Yahoo can't serve historical 15m data; no point requesting
+                # older chunks — they'll all 422. Stop here.
+                break
             chunk_start = chunk_end
             continue
         bars = len(frame)
@@ -540,18 +551,7 @@ def download_history(
     ]
     yahoo = yahoo[keep]
 
-    # ------------------------------------------------------------------
-    # Always write the Yahoo staging file IMMEDIATELY after Yahoo chunks
-    # succeed.  Dukascopy (below) is best-effort and slow (deep-history
-    # M1 can take hours); writing staging first guarantees the seeder
-    # always has data even when Dukascopy times out or the job dies.
-    # Staging holds Yahoo mid-scale close/high/low/open/volume directly
-    # — no basis offset is applied here.
-    # ------------------------------------------------------------------
     staging = _staging_path(data_dir, symbol)
-    if not yahoo.empty:
-        staging.parent.mkdir(parents=True, exist_ok=True)
-        save_candles(yahoo, staging)
 
     # ------------------------------------------------------------------
     # Dukascopy: best-effort basis-offset reference on an overlap window
@@ -615,24 +615,64 @@ def download_history(
         print(f"    {symbol}: Dukascopy unavailable ({type(exc).__name__}: {exc}) — Yahoo-only")
 
     # ------------------------------------------------------------------
+    # Stage deep history: Dukascopy M1 resampled to 15m (offset-adjusted
+    # to Yahoo mid scale) fills everything Yahoo can't serve. Yahoo keeps
+    # priority on overlap via merge_frames (keep="last"). This is what
+    # gives each symbol multi-month deep history instead of Yahoo's ~14
+    # day 15m cap.
+    # ------------------------------------------------------------------
+    staging_frames: list[pd.DataFrame] = []
+    if dukascook_usable and not renamed.empty:
+        d15 = renamed.copy()
+        # Apply basis offset so Dukascopy bid scale matches Yahoo mid scale.
+        if offset != 0.0:
+            for col in ("open", "high", "low", "close"):
+                if col in d15.columns:
+                    d15[col] = d15[col].astype(float) + offset
+        staging_frames.append(d15)
+    if not yahoo.empty:
+        staging_frames.append(yahoo)
+
+    if staging_frames:
+        columns = ["open", "high", "low", "close", "volume"]
+        # merge_frames priority: Yahoo (first arg) > Dukascopy (second arg) > existing (None)
+        yahoo_frame = staging_frames[-1] if not yahoo.empty else None
+        duk_frame = staging_frames[0] if dukascook_usable and not renamed.empty else None
+        merged_staging = merge_frames(yahoo_frame, duk_frame, None, columns)
+        staging.parent.mkdir(parents=True, exist_ok=True)
+        save_candles(merged_staging, staging)
+
+    # ------------------------------------------------------------------
     # Always persist the basis offset (0.0 when Dukascopy unavailable)
     # ------------------------------------------------------------------
     save_basis(_basis_path(data_dir, symbol), offset, now)
 
     coverage_pct = round(chunks_ok / total_chunks * 100, 1) if total_chunks else 0.0
-    remaining_days = max(days - chunks_ok * chunk_days, 0)
-    if yahoo.empty:
+    if yahoo.empty and not staging.is_file():
         save_basis(_basis_path(data_dir, symbol), 0.0, now)
         return DownloadSummary(
             summary=(
                 f"{symbol}: Yahoo returned no bars across all chunks "
                 f"({chunks_ok} ok, {chunks_failed} failed); nothing staged "
-                f"(coverage {coverage_pct}%, {remaining_days} days remaining)"
+                f"(coverage {coverage_pct}%)"
             ),
             complete=False,
         )
-    first = yahoo.index.min()
-    last = yahoo.index.max()
+    staged = load_history(staging, "generic") if staging.is_file() else pd.DataFrame()
+    if staged.empty and yahoo.empty:
+        save_basis(_basis_path(data_dir, symbol), 0.0, now)
+        return DownloadSummary(
+            summary=(
+                f"{symbol}: Yahoo returned no bars across all chunks "
+                f"({chunks_ok} ok, {chunks_failed} failed); nothing staged "
+                f"(coverage {coverage_pct}%)"
+            ),
+            complete=False,
+        )
+    first = staged.index.min() if not staged.empty else yahoo.index.min()
+    last = staged.index.max() if not staged.empty else yahoo.index.max()
+    actual_days_covered = int((last - first).days) if len(staged) > 1 else 0
+    remaining_days = max(days - actual_days_covered, 0)
     pips = price_to_pips(spec, offset)
 
     chunk_tag = "" if chunks_failed == 0 else f" - {chunks_failed} chunk(s) failed"

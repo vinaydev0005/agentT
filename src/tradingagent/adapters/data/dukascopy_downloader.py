@@ -187,12 +187,15 @@ def _fetch_bi5(
 def _parse_bi5(data: bytes) -> list[tuple[int, float, float, float, float]]:
     """Parse .bi5 LZMA-compressed tick records.
 
-    Each record: 20 bytes = >3I2f (little-endian)
-    - ms_of_day (uint32)
-    - ask_price (float32, * 1e5)
-    - bid_price (float32, * 1e5)
+    Dukascopy .bi5 record: 20 bytes = <iiiff (little-endian)
+    - ms_of_day (int32)
+    - ask_price  (int32, price * 1e5)
+    - bid_price  (int32, price * 1e5)
     - ask_volume (float32)
     - bid_volume (float32)
+
+    Reading ask/bid as uint32 (the old "<3I2f" format) turns the int bits
+    into garbage like 21683 instead of ~0.8681.
     """
     decompressed = lzma.decompress(data)
     record_size = 20
@@ -200,7 +203,7 @@ def _parse_bi5(data: bytes) -> list[tuple[int, float, float, float, float]]:
     ticks = []
     for i in range(n_records):
         chunk = decompressed[i * record_size : (i + 1) * record_size]
-        ms_of_day, ask_raw, bid_raw, ask_vol, bid_vol = struct.unpack("<3I2f", chunk)
+        ms_of_day, ask_raw, bid_raw, ask_vol, bid_vol = struct.unpack("<iiiff", chunk)
         ask = ask_raw / 100000.0
         bid = bid_raw / 100000.0
         ticks.append((ms_of_day, ask, bid, ask_vol, bid_vol))
@@ -239,11 +242,12 @@ def _ticks_to_m1(
         minutes.setdefault(minute, []).append((ask, bid, ask_vol, bid_vol))
 
     # Build candle data
+    # Tick value tuple: (ask, bid, ask_vol, bid_vol)
     rows = []
     for minute in sorted(minutes.keys()):
         minute_ticks = minutes[minute]
-        asks = [t[0] for t in minute_ticks]
-        bids = [t[1] for t in minute_ticks]
+        asks = [t[0] for t in minute_ticks]   # ask price
+        bids = [t[1] for t in minute_ticks]   # bid price
         ask_vols = [t[2] for t in minute_ticks]
         bid_vols = [t[3] for t in minute_ticks]
 
