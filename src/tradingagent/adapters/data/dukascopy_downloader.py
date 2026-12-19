@@ -246,8 +246,8 @@ def _ticks_to_m1(
     rows = []
     for minute in sorted(minutes.keys()):
         minute_ticks = minutes[minute]
-        asks = [t[0] for t in minute_ticks]   # ask price
-        bids = [t[1] for t in minute_ticks]   # bid price
+        asks = [t[0] for t in minute_ticks]  # ask price
+        bids = [t[1] for t in minute_ticks]  # bid price
         ask_vols = [t[2] for t in minute_ticks]
         bid_vols = [t[3] for t in minute_ticks]
 
