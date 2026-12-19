@@ -541,15 +541,32 @@ def download_history(
     yahoo = yahoo[keep]
 
     # ------------------------------------------------------------------
-    # Dukascopy: best-effort basis-offset reference on the overlap only.
-    # Never blocks staging — Yahoo data is sufficient on its own.
+    # Always write the Yahoo staging file IMMEDIATELY after Yahoo chunks
+    # succeed.  Dukascopy (below) is best-effort and slow (deep-history
+    # M1 can take hours); writing staging first guarantees the seeder
+    # always has data even when Dukascopy times out or the job dies.
+    # Staging holds Yahoo mid-scale close/high/low/open/volume directly
+    # — no basis offset is applied here.
+    # ------------------------------------------------------------------
+    staging = _staging_path(data_dir, symbol)
+    if not yahoo.empty:
+        staging.parent.mkdir(parents=True, exist_ok=True)
+        save_candles(yahoo, staging)
+
+    # ------------------------------------------------------------------
+    # Dukascopy: best-effort basis-offset reference on an overlap window
+    # only (last YAHOO_SEED_DAYS days).  The basis offset only needs
+    # overlapping bars, so a small recent window suffices — downloading
+    # all `days` of M1 here used to take hours and time out the job
+    # before staging was ever written.  Never blocks staging.
     # ------------------------------------------------------------------
     offset = 0.0
     dukascook_usable = False
     m1_dest = _m1_path(data_dir, symbol)
+    duk_start = end - timedelta(days=min(days, YAHOO_SEED_DAYS))
     try:
         result: DownloadResult = download(
-            duk_symbol, start, end, dest=m1_dest, max_minutes=max_minutes
+            duk_symbol, duk_start, end, dest=m1_dest, max_minutes=max_minutes
         )
         m1 = result.frame
         if not m1.empty:
@@ -602,12 +619,6 @@ def download_history(
     # ------------------------------------------------------------------
     save_basis(_basis_path(data_dir, symbol), offset, now)
 
-    # ------------------------------------------------------------------
-    # Always write the staging file when Yahoo returned data.
-    # This fixes the "no staging file" issue that blocked seed-and-learn.
-    # ------------------------------------------------------------------
-    staging = _staging_path(data_dir, symbol)
-    staging.parent.mkdir(parents=True, exist_ok=True)
     coverage_pct = round(chunks_ok / total_chunks * 100, 1) if total_chunks else 0.0
     remaining_days = max(days - chunks_ok * chunk_days, 0)
     if yahoo.empty:
@@ -620,7 +631,6 @@ def download_history(
             ),
             complete=False,
         )
-    save_candles(yahoo, staging)
     first = yahoo.index.min()
     last = yahoo.index.max()
     pips = price_to_pips(spec, offset)
