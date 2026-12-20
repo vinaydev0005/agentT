@@ -251,7 +251,10 @@ def _ticks_to_m1(
         ask_vols = [t[2] for t in minute_ticks]
         bid_vols = [t[3] for t in minute_ticks]
 
-        ts = base_dt + timedelta(minutes=minute)
+        # minute is minute-of-day (0-1439); base_dt is hour-aligned, so use
+        # minute % 60 to get the minute within this hour. Using minute directly
+        # would shift every hour after hour 0 forward by hour*60 minutes.
+        ts = base_dt + timedelta(minutes=minute % 60)
         rows.append(
             {
                 "time": ts,
