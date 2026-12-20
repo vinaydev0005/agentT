@@ -414,15 +414,17 @@ def download_history(
     """Download deep history for `symbol`, stage it as 15m, and persist the basis.
 
     Yahoo is the primary deep-history source (free, no key). Yahoo serves at most
-    YAHOO_SEED_DAYS (60) bars per 15m request, so `--days` beyond that is fetched in
-    successive 60-day chunks until the requested span is covered. Dukascopy is used
-    only as a best-effort basis-offset reference on the Yahoo/Dukascopy overlap; it is
-    never a blocker. A staging file is ALWAYS written when Yahoo returns data, so the
-    downstream seeder never sees "no staging file".
+    YAHOO_SEED_DAYS (60) bars per 15m request via `range=60d`; it rejects arbitrary
+    `period1`/`period2` windows with 422, so deep history (>60 days back) is filled
+    by Dukascopy instead. Dukascopy is best-effort and never a blocker; it resumes
+    via the M1 artifact so partial downloads continue on retry. A staging file is
+    ALWAYS written when Yahoo returns data, so the downstream seeder never sees
+    "no staging file".
 
     The M1 resume artifact lives next to the 15m staging file (see `_m1_path`), so a
     partial Dukascopy download can resume from where it stopped. Returns
-    ``complete=False`` when any Yahoo chunk fails — the pipeline flags this as a
+    ``complete=True`` when Yahoo served its trailing window; ``False`` when Yahoo
+    returned nothing and Dukascopy is the only source — the pipeline flags this as a
     bottleneck instead of silently marking a green run.
 
     Returns a human-readable summary line.
@@ -432,94 +434,43 @@ def download_history(
     duk_symbol = spec.base + spec.quote  # Dukascopy uses no underscore
     end = ensure_utc(now)
     start = end - timedelta(days=days)
-    chunk_days = YAHOO_SEED_DAYS  # Yahoo 15m cap per request
 
     # ------------------------------------------------------------------
-    # Chunked Yahoo deep-history download: 60-day windows until `days` covered
-    # Each chunk is its own [start, end] window (the earlier bug reused `now`
-    # as every chunk's end, so Yahoo rejected wide overlapping ranges with
-    # 422 Unprocessable Entity and nothing past 60 days could ever download).
+    # Yahoo trailing window: Yahoo serves `range=60d` (the most recent ~60 days
+    # of 15m) but rejects arbitrary `period1`/`period2` windows with 422. Deep
+    # history (>60 days back) is filled by Dukascopy instead (resumes via the
+    # M1 artifact), never blocked by Yahoo's cap.
     # ------------------------------------------------------------------
     yahoo_chunks: list[pd.DataFrame] = []
     chunk_records: list[dict[str, object]] = []
     chunks_ok = 0
     chunks_failed = 0
     total_chunks = 0
-    chunk_start = start
-    while chunk_start < end:
-        chunk_end = min(chunk_start + timedelta(days=chunk_days), end)
-        total_chunks += 1
-        chunk_index = total_chunks
-        try:
-            frame = fetch_yahoo_window(
-                symbol,
-                "15m",
-                YAHOO_SEED_DAYS,
-                get=get,
-                symbol_map=symbol_map,
-                end=chunk_end,
-                start=chunk_start,
-            )
-        except DataUnavailableError as exc:
-            # Yahoo serves at most ~60 days of 15m data. A 422 on a historical
-            # chunk means Yahoo can't serve that far back — it's a known cap,
-            # not a failure. Older chunks will also 422, so stop the loop and
-            # don't count it as a failed chunk. Only real network errors count.
-            is_cap = "Unprocessable Entity" in str(exc) or "422" in str(exc)
-            status = "skipped (Yahoo cap)" if is_cap else "failed"
-            if not is_cap:
-                chunks_failed += 1
-            record = {
-                "index": chunk_index,
-                "start": chunk_start.isoformat(),
-                "end": chunk_end.isoformat(),
-                "bars": 0,
-                "status": status,
-                "error": str(exc),
-            }
-            chunk_records.append(record)
-            print(
-                f"    {symbol}: chunk {chunk_index}/{total_chunks} "
-                f"{chunk_start.date()} -> {chunk_end.date()} {status}: {exc}"
-            )
-            if is_cap:
-                # Yahoo can't serve historical 15m data; no point requesting
-                # older chunks — they'll all 422. Stop here.
-                break
-            chunk_start = chunk_end
-            continue
-        bars = len(frame)
-        if bars:
-            yahoo_chunks.append(frame)
-            chunks_ok += 1
-            record = {
-                "index": chunk_index,
-                "start": chunk_start.isoformat(),
-                "end": chunk_end.isoformat(),
-                "bars": bars,
-                "status": "ok",
-            }
-        else:
-            record = {
-                "index": chunk_index,
-                "start": chunk_start.isoformat(),
-                "end": chunk_end.isoformat(),
-                "bars": 0,
-                "status": "empty",
-            }
-        chunk_records.append(record)
-        coverage_pct = round(chunks_ok / total_chunks * 100, 1) if total_chunks else 0.0
-        print(
-            f"    {symbol}: chunk {chunk_index}/{total_chunks} "
-            f"{chunk_start.date()} -> {chunk_end.date()} fetched {bars} bars "
-            f"(coverage {coverage_pct}%)"
+    try:
+        # No `start`: fetch_yahoo_window then uses range=60d (works) rather
+        # than period1/period2 (422 on every request for 15m).
+        frame = fetch_yahoo_window(
+            symbol,
+            "15m",
+            YAHOO_SEED_DAYS,
+            get=get,
+            symbol_map=symbol_map,
+            end=end,
         )
-        chunk_start = chunk_end
+        total_chunks = 1
+        if not frame.empty:
+            yahoo_chunks.append(frame)
+            chunks_ok = 1
+    except DataUnavailableError as exc:
+        print(f"    {symbol}: Yahoo unavailable ({exc}) — Dukascopy-only")
+    coverage_pct = round(chunks_ok / total_chunks * 100, 1) if total_chunks else 0.0
+    bars = len(yahoo_chunks[0]) if yahoo_chunks else 0
+    print(f"    {symbol}: Yahoo trailing window fetched {bars} bars (coverage {coverage_pct}%)")
 
     # Persist a progress manifest so the operator (and a retry) can see exactly
     # how much of the requested span is covered and what remains.
     progress_path = _download_progress_path(data_dir, symbol)
-    complete = chunks_failed == 0 and chunks_ok > 0
+    complete = chunks_ok > 0
     _write_download_progress(
         progress_path,
         symbol,
