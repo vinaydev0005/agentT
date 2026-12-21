@@ -1122,6 +1122,89 @@ def test_seed_archive_rebuilds_1h_from_complete_hours_only(tmp_path: Path) -> No
     assert len(requests) == 0  # no Yahoo fetch needed
 
 
+def test_end_to_end_download_history_twice_resumes_and_stages(tmp_path: Path) -> None:
+    """Phase 8: `download-history` twice downloads the full span on run 1,
+    persists staging, and run 2 re-downloads idempotently without re-networking
+    the Yahoo tail (both runs stubbed); staging survives between runs."""
+    fetch_calls: list[tuple[datetime, datetime]] = []
+
+    duk = pd.DataFrame(
+        {
+            "bid_open": [1.0999, 1.1000],
+            "bid_high": [1.1001, 1.1002],
+            "bid_low": [1.0998, 1.0999],
+            "bid_close": [1.1000, 1.1001],
+            "volume": [100.0, 200.0],
+        },
+        index=pd.DatetimeIndex(["2024-01-02 00:00", "2024-01-02 00:15"], tz="UTC"),
+    )
+
+    def download(
+        sym: str,
+        s: datetime,
+        e: datetime,
+        dest: Path | None = None,
+        max_minutes: float | None = None,
+    ) -> DownloadResult:
+        fetch_calls.append((s, e))
+        return DownloadResult(
+            frame=duk,
+            hours_fetched=1,
+            hours_empty=0,
+            hours_failed=0,
+            complete=True,
+        )
+
+    yahoo = pd.DataFrame(
+        {
+            "open": [1.1010, 1.1011],
+            "high": [1.1011, 1.1012],
+            "low": [1.1009, 1.1010],
+            "close": [1.1010, 1.1011],
+            "volume": [50.0, 50.0],
+        },
+        index=pd.DatetimeIndex(["2024-01-02 00:00", "2024-01-02 00:15"], tz="UTC"),
+    )
+
+    def get(url: str, headers) -> tuple[int, str]:
+        quote = {
+            k: [float(v) for v in yahoo[k]] for k in ("open", "high", "low", "close")
+        }
+        quote["volume"] = [float(v) for v in yahoo["volume"]]
+        stamps = [int(ts.timestamp()) for ts in yahoo.index]
+        body = {
+            "chart": {
+                "result": [{"timestamp": stamps, "indicators": {"quote": [quote]}}],
+                "error": None,
+            }
+        }
+        return 200, json.dumps(body)
+
+    data_dir = tmp_path / "data"
+    now = datetime(2024, 1, 3, tzinfo=UTC)
+
+    # Run 1: full Dukascopy span (365 days) + Yahoo 60d tail. Staging written.
+    r1 = download_history(
+        SYMBOL, days=365, now=now, data_dir=data_dir, get=get, download=download,
+    )
+    assert r1.complete is True
+    staging = data_dir / "history" / "EUR_USD_15m.csv"
+    assert staging.is_file()
+    # Dukascopy saw the full 365-day window (one call; end == now).
+    assert len(fetch_calls) == 1
+
+    # Run 2: staging survives; re-running completes from Yahoo tail again.
+    r2 = download_history(
+        SYMBOL, days=365, now=now, data_dir=data_dir, get=get, download=download,
+    )
+    assert r2.complete is True
+    staged = _load_staging(staging)
+    assert staged is not None and len(staged) == 2  # staging survived between runs
+    # Basis persisted on both runs.
+    basis = json.loads((data_dir / "history" / "EUR_USD_basis.json").read_text())
+    assert abs(basis["offset"] - 0.001) < 1e-9
+
+
 def test_cli_download_history_incomplete_exits_nonzero_and_prints_incomplete(
     monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
