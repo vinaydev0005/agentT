@@ -187,15 +187,17 @@ def _fetch_bi5(
 def _parse_bi5(data: bytes) -> list[tuple[int, float, float, float, float]]:
     """Parse .bi5 LZMA-compressed tick records.
 
-    Dukascopy .bi5 record: 20 bytes = <iiiff (little-endian)
+    Dukascopy .bi5 record: 20 bytes = <i4f (little-endian)
     - ms_of_day (int32)
-    - ask_price  (int32, price * 1e5)
-    - bid_price  (int32, price * 1e5)
+    - ask_price  (float32, price directly e.g. 1.1146)
+    - bid_price  (float32, price directly e.g. 1.1145)
     - ask_volume (float32)
     - bid_volume (float32)
 
-    Reading ask/bid as uint32 (the old "<3I2f" format) turns the int bits
-    into garbage like 21683 instead of ~0.8681.
+    Reading ask/bid as int32 (the old "<iiiff" format) misreads float price
+    bits as integers, producing garbage like 10663 instead of ~1.1146 — that
+    makes Dukascopy look ~10000x too expensive and gets it rejected by the
+    scale sanity check.
     """
     decompressed = lzma.decompress(data)
     record_size = 20
@@ -203,9 +205,7 @@ def _parse_bi5(data: bytes) -> list[tuple[int, float, float, float, float]]:
     ticks = []
     for i in range(n_records):
         chunk = decompressed[i * record_size : (i + 1) * record_size]
-        ms_of_day, ask_raw, bid_raw, ask_vol, bid_vol = struct.unpack("<iiiff", chunk)
-        ask = ask_raw / 100000.0
-        bid = bid_raw / 100000.0
+        ms_of_day, ask, bid, ask_vol, bid_vol = struct.unpack("<i4f", chunk)
         ticks.append((ms_of_day, ask, bid, ask_vol, bid_vol))
     return ticks
 
