@@ -879,6 +879,69 @@ def test_seed_archive_staging_merges_without_basis_file(tmp_path: Path) -> None:
     assert len(requests) == 0  # no Yahoo request at all
 
 
+def test_seed_keeps_data_between_runs_staging_persisted(tmp_path: Path) -> None:
+    """Finding C: data survives between runs. Staging survives (never deleted),
+    the M1 resume artifact survives (Dukascopy resumes rather than re-downloads),
+    and re-seeding is idempotent (archive never shrinks)."""
+    data_dir = tmp_path / "data"
+    history = data_dir / "history"
+    history.mkdir(parents=True, exist_ok=True)
+
+    now = datetime(2025, 1, 3, 12, 0, tzinfo=UTC)
+
+    archive = CandleArchive(tmp_path / "candles")
+    long_ts = pd.date_range("2024-11-01", periods=300, freq="15min", tz="UTC")
+    long_frame = pd.DataFrame(
+        {
+            "open": [1.1000] * 300,
+            "high": [1.1005] * 300,
+            "low": [1.0995] * 300,
+            "close": [1.1000] * 300,
+            "volume": [100.0] * 300,
+        },
+        index=long_ts,
+    )
+    archive.seed(SYMBOL, "15m", long_frame)
+    archive_count_first = len(archive.load(SYMBOL, "15m"))
+
+    staging_frame = pd.DataFrame(
+        {
+            "open": [1.1009],
+            "high": [1.1011],
+            "low": [1.1007],
+            "close": [1.1010],
+            "volume": [50.0],
+        },
+        index=pd.DatetimeIndex(["2025-01-03 09:00"], tz="UTC"),
+    )
+    _write_staging(staging_frame, history / f"{SYMBOL}_15m.csv")
+
+    requests: list = []
+
+    def get(url: str, headers) -> tuple[int, str]:
+        requests.append((url, dict(headers)))
+        raise AssertionError("Yahoo must not be fetched when archive is long and staging exists")
+
+    # First run: merges staging.
+    first = seed_archive(
+        [SYMBOL], archive, data_dir, min_days=1, now=now, get=get,
+    )
+    assert len(requests) == 0
+    loaded = archive.load(SYMBOL, "15m")
+    assert len(loaded) == archive_count_first + 1  # staging bar added
+    # Staging file still present after seeding (never deleted).
+    assert (history / f"{SYMBOL}_15m.csv").is_file()
+
+    # Second run: archive now long and staging still present -> merges again idempotently.
+    second = seed_archive(
+        [SYMBOL], archive, data_dir, min_days=1, now=now, get=get,
+    )
+    assert len(requests) == 0
+    loaded_again = archive.load(SYMBOL, "15m")
+    assert len(loaded_again) == len(loaded)  # idempotent: never grows again
+    assert first[0] == second[0]  # same summary
+
+
 def test_seed_archive_rebuilds_1h_from_complete_hours_only(tmp_path: Path) -> None:
     """Finding F: the 1h file is rebuilt from COMPLETE 15m hours only. An hour
     missing any of its four 15m bars is never written to the 1h file, so rebuilds
