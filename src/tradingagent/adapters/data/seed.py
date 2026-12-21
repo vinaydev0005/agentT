@@ -34,7 +34,9 @@ from tradingagent.adapters.data.yahoo_provider import (
 from tradingagent.adapters.http import HttpGet, default_get
 from tradingagent.adapters.storage.candle_archive import CandleArchive
 from tradingagent.domain.errors import DataUnavailableError
+from tradingagent.fx.calendar import FxCalendar
 from tradingagent.fx.pips import default_spec, price_to_pips
+from tradingagent.guards.data_validator import validate_candles
 from tradingagent.utils.timeutils import drop_forming_candle, ensure_utc
 
 YAHOO_SEED_DAYS = 60
@@ -424,6 +426,17 @@ def _seed_one(
     merged = merge_frames(yahoo, staged, existing, columns)
     if merged.empty:
         return f"{symbol}: skipped (nothing to seed)"
+
+    # Quality gate: corrupt bars must never reach the archive. Gap/coverage
+    # problems are reported but do not block seeding of otherwise-valid bars
+    # (weekends/holidays legitimately create gaps in real FX history).
+    calendar = FxCalendar()
+    problems = validate_candles(merged, "15m", calendar=calendar)
+    corruption = [p for p in problems if "gap" not in p.lower()]
+    if corruption:
+        print(f"    {symbol}: quality gate rejected seed ({'; '.join(corruption)})")
+        return f"{symbol}: skipped (quality gate: {'; '.join(corruption)})"
+
     written = archive.seed(symbol, "15m", merged)
     if written == 0 and archive_exists:
         new_span = _archive_span_days(archive, symbol, "15m")

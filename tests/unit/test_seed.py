@@ -879,6 +879,59 @@ def test_seed_archive_staging_merges_without_basis_file(tmp_path: Path) -> None:
     assert len(requests) == 0  # no Yahoo request at all
 
 
+def test_seed_quality_gate_blocks_corrupt_bars(tmp_path: Path) -> None:
+    """Finding quality: bars failing the data gate (non-positive prices) are
+    never written to the archive; nothing is seeded for that symbol instead."""
+    data_dir = tmp_path / "data"
+    history = data_dir / "history"
+    history.mkdir(parents=True, exist_ok=True)
+
+    now = datetime(2025, 1, 3, 12, 0, tzinfo=UTC)
+
+    archive = CandleArchive(tmp_path / "candles")
+    bad_ts = pd.date_range("2025-01-02 00:00", periods=200, freq="15min", tz="UTC")
+    bad_frame = pd.DataFrame(
+        {
+            "open": [1.1000] * 200,
+            "high": [1.1001] * 200,
+            "low": [1.0999] * 200,
+            "close": [1.1000] * 200,
+            "volume": [100.0] * 200,
+        },
+        index=bad_ts,
+    )
+    # Pre-corrupt three bars mid-history.
+    bad_frame.iloc[100, bad_frame.columns.get_loc("close")] = 0.0
+    archive.seed(SYMBOL, "15m", bad_frame)
+
+    staging_frame = pd.DataFrame(
+        {
+            "open": [1.1009],
+            "high": [1.1011],
+            "low": [1.1007],
+            "close": [1.1010],
+            "volume": [50.0],
+        },
+        index=pd.DatetimeIndex(["2025-01-03 09:00"], tz="UTC"),
+    )
+    _write_staging(staging_frame, history / f"{SYMBOL}_15m.csv")
+
+    requests: list = []
+
+    def get(url: str, headers) -> tuple[int, str]:
+        requests.append((url, dict(headers)))
+        raise AssertionError("Yahoo must not be fetched when staging exists")
+
+    out = seed_archive(
+        [SYMBOL], archive, data_dir, min_days=1, now=now, get=get,
+    )
+    # Staging's valid bar was NOT merged because the merged frame contains bad bars.
+    assert len(requests) == 0
+    assert any("quality gate" in line for line in out)
+    loaded = archive.load(SYMBOL, "15m")
+    assert len(loaded) == 200  # unchanged (bad bars were never added)
+
+
 def test_seed_keeps_data_between_runs_staging_persisted(tmp_path: Path) -> None:
     """Finding C: data survives between runs. Staging survives (never deleted),
     the M1 resume artifact survives (Dukascopy resumes rather than re-downloads),
