@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -363,6 +363,93 @@ def test_download_history_staging_holds_yahoo_mid_scale_and_writes_basis(tmp_pat
     assert "EURUSD=X" in requests[0][0]
     # Summary line states staging was written from Yahoo chunks.
     assert summary is not None and "wrote 2 15m bars" in str(summary)
+
+
+def test_download_history_dukascopy_called_with_full_range_not_just_overlap(
+    tmp_path: Path,
+) -> None:
+    """Phase 3 (§B): Dukascopy must be asked for the whole `days` span
+    (start→end), not only the last YAHOO_SEED_DAYS days, so multi-month
+    deep history is downloaded instead of just an overlap window."""
+
+    duk = pd.DataFrame(
+        {
+            "bid_open": [1.0999],
+            "bid_high": [1.1001],
+            "bid_low": [1.0998],
+            "bid_close": [1.1000],
+            "volume": [100.0],
+        },
+        index=pd.DatetimeIndex(["2024-01-02 00:00"], tz="UTC"),
+    )
+    seen_ranges: list[tuple[datetime, datetime]] = []
+
+    def download(
+        sym: str,
+        s: datetime,
+        e: datetime,
+        dest: Path | None = None,
+        max_minutes: float | None = None,
+    ) -> DownloadResult:
+        seen_ranges.append((s, e))
+        return DownloadResult(
+            frame=duk,
+            hours_fetched=1,
+            hours_empty=0,
+            hours_failed=0,
+            complete=True,
+        )
+
+    yahoo = pd.DataFrame(
+        {
+            "open": [1.1010],
+            "high": [1.1011],
+            "low": [1.1009],
+            "close": [1.1010],
+            "volume": [50.0],
+        },
+        index=pd.DatetimeIndex(["2024-01-02 00:00"], tz="UTC"),
+    )
+
+    def get(url: str, headers) -> tuple[int, str]:
+        quote = {
+            k: [float(v) for v in yahoo[k]] for k in ("open", "high", "low", "close")
+        }
+        quote["volume"] = [50.0]
+        body = {
+            "chart": {
+                "result": [
+                    {
+                        "timestamp": [int(ts.timestamp()) for ts in yahoo.index],
+                        "indicators": {"quote": [quote]},
+                    }
+                ],
+                "error": None,
+            }
+        }
+        return 200, json.dumps(body)
+
+    data_dir = tmp_path / "data"
+    now = datetime(2024, 1, 3, tzinfo=UTC)
+    expect_start = now - timedelta(days=365)
+    summary = download_history(
+        SYMBOL,
+        days=365,
+        now=now,
+        data_dir=data_dir,
+        get=get,
+        download=download,
+    )
+
+    # Dukascopy saw the full 365-day window, not just the last 60 days.
+    assert len(seen_ranges) == 1
+    s, e = seen_ranges[0]
+    assert s == expect_start
+    assert e == now
+    # Staging exists with day-1 coverage (Yahoo 60d tail + Dukascopy).
+    staged = _load_staging(data_dir / "history" / "EUR_USD_15m.csv")
+    assert staged is not None
+    assert summary.complete is True
 
 
 def test_download_history_uses_bid_for_offset_not_ask(tmp_path: Path) -> None:
@@ -790,6 +877,79 @@ def test_seed_archive_staging_merges_without_basis_file(tmp_path: Path) -> None:
     # Staging bar merged as-is (Yahoo mid-scale, no basis shift): 1.1010 stays 1.1010.
     assert loaded.loc[staging_bar, "close"] == pytest.approx(1.1010)
     assert len(requests) == 0  # no Yahoo request at all
+
+
+def test_seed_archive_rebuilds_1h_from_complete_hours_only(tmp_path: Path) -> None:
+    """Finding F: the 1h file is rebuilt from COMPLETE 15m hours only. An hour
+    missing any of its four 15m bars is never written to the 1h file, so rebuilds
+    are idempotent and never hold fake (partial) hours.
+
+    The archive is long (>= min_days) and staging exists so Yahoo is not fetched:
+    seed_archive rebuilds 1h purely from the merged 15m frame.
+    """
+    data_dir = tmp_path / "data"
+    history = data_dir / "history"
+    history.mkdir(parents=True, exist_ok=True)
+
+    now = datetime(2025, 1, 3, 12, 0, tzinfo=UTC)
+    min_days = 1
+
+    # 15m frames spanning exactly 2 days (>= min_days) plus a trailing partial hour.
+    complete_ts = pd.date_range("2025-01-01 00:00", "2025-01-02 23:45", freq="15min", tz="UTC")
+    # 2 full days = 96 bars/day = 192 bars; hour 2025-01-02 23:XX complete. Then append
+    # a partial hour on 2025-01-03 00:00/00:15/00:30 (missing 00:45) -> incomplete hour.
+    partial_ts = pd.DatetimeIndex(["2025-01-03 00:00", "2025-01-03 00:15", "2025-01-03 00:30"], tz="UTC")
+    all_ts = complete_ts.append(partial_ts)
+
+    n = len(all_ts)
+    archive = CandleArchive(tmp_path / "candles")
+    archive_frame = pd.DataFrame(
+        {
+            "open": [1.1000] * n,
+            "high": [1.1005] * n,
+            "low": [1.0995] * n,
+            "close": [1.1000] * n,
+            "volume": [100.0] * n,
+        },
+        index=all_ts,
+    )
+    archive.seed(SYMBOL, "15m", archive_frame)
+
+    # Staging exists (non-empty, versioned) so _seed_one does not return "up to date".
+    staging_frame = pd.DataFrame(
+        {
+            "open": [1.1009],
+            "high": [1.1011],
+            "low": [1.1007],
+            "close": [1.1010],
+            "volume": [50.0],
+        },
+        index=pd.DatetimeIndex(["2025-01-03 09:00"], tz="UTC"),
+    )
+    _write_staging(staging_frame, history / f"{SYMBOL}_15m.csv")
+
+    requests: list = []
+
+    def get(url: str, headers) -> tuple[int, str]:
+        requests.append((url, dict(headers)))
+        raise AssertionError("Yahoo must not be fetched when archive is long and staging exists")
+
+    seed_archive(
+        [SYMBOL],
+        archive,
+        data_dir,
+        min_days=min_days,
+        now=now,
+        get=get,
+    )
+
+    # 1h file holds only complete hours: the partial 2025-01-03 00:XX hour is absent.
+    hours = archive.load(SYMBOL, "1h")
+    incomplete_hour = pd.Timestamp("2025-01-03 00:00", tz="UTC")
+    assert incomplete_hour not in hours.index
+    # Complete hours (e.g. 2025-01-02 23:00) are present.
+    assert pd.Timestamp("2025-01-02 23:00", tz="UTC") in hours.index
+    assert len(requests) == 0  # no Yahoo fetch needed
 
 
 def test_cli_download_history_incomplete_exits_nonzero_and_prints_incomplete(

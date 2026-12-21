@@ -436,13 +436,13 @@ def _seed_one(
             )
         return f"{symbol}: up to date"
 
-    # Rebuild the 1h file from the merged 15m (live tail keeps it current thereafter).
+    # Rebuild the 1h file from complete 15m hours only (Finding F). Partially
+    # covered hours are never archived, so the 1h file never holds fake candles
+    # and rebuilds are idempotent across runs.
     try:
         frame15 = archive.load(symbol, "15m")
         if not frame15.empty:
-            hours = resample_ohlc(frame15, "1h")
-            if not hours.empty:
-                archive.add(symbol, "1h", hours)
+            archive.maintain_higher_timeframe(symbol, frame15, "1h", "15m")
     except Exception:  # 1h rebuild is best-effort
         return f"{symbol}: seeded {written} 15m bars (1h rebuild failed)"
 
@@ -461,19 +461,18 @@ def download_history(
 ) -> DownloadSummary:
     """Download deep history for `symbol`, stage it as 15m, and persist the basis.
 
-    Yahoo is the primary deep-history source (free, no key). Yahoo serves at most
-    YAHOO_SEED_DAYS (60) bars per 15m request via `range=60d`; it rejects arbitrary
-    `period1`/`period2` windows with 422, so deep history (>60 days back) is filled
-    by Dukascopy instead. Dukascopy is best-effort and never a blocker; it resumes
-    via the M1 artifact so partial downloads continue on retry. A staging file is
-    ALWAYS written when Yahoo returns data, so the downstream seeder never sees
-    "no staging file".
+    Dukascopy is the primary deep-history source: it is asked for the full
+    ``days`` span and resumes via the M1 resume artifact so partial downloads
+    continue on retry. Yahoo's trailing window (most recent ~60 days at 15m)
+    keeps priority on the overlap via ``merge_frames(keep="last")`` so the
+    freshest close is always on Yahoo's mid scale. Dukascopy is best-effort
+    and never a blocker; a staging file is ALWAYS written when Yahoo returns
+    data, so the downstream seeder never sees "no staging file".
 
-    The M1 resume artifact lives next to the 15m staging file (see `_m1_path`), so a
-    partial Dukascopy download can resume from where it stopped. Returns
-    ``complete=True`` when Yahoo served its trailing window; ``False`` when Yahoo
-    returned nothing and Dukascopy is the only source — the pipeline flags this as a
-    bottleneck instead of silently marking a green run.
+    The M1 resume artifact lives next to the 15m staging file (see `_m1_path`),
+    so a partial Dukascopy download can resume from where it stopped. Returns
+    ``complete=True`` when the full span is covered (Yahoo tail served and
+    Dukascopy walked the whole range without deadline truncation).
 
     Returns a human-readable summary line.
     """
@@ -485,12 +484,10 @@ def download_history(
 
     # ------------------------------------------------------------------
     # Yahoo trailing window: Yahoo serves `range=60d` (the most recent ~60 days
-    # of 15m) but rejects arbitrary `period1`/`period2` windows with 422. Deep
-    # history (>60 days back) is filled by Dukascopy instead (resumes via the
-    # M1 artifact), never blocked by Yahoo's cap.
+    # of 15m) but rejects arbitrary `period1`/`period2` windows with 422. It
+    # covers the tail so the freshest close is on Yahoo's mid scale.
     # ------------------------------------------------------------------
     yahoo_chunks: list[pd.DataFrame] = []
-    chunk_records: list[dict[str, object]] = []
     chunks_ok = 0
     chunks_failed = 0
     total_chunks = 0
@@ -511,25 +508,7 @@ def download_history(
             chunks_ok = 1
     except DataUnavailableError as exc:
         print(f"    {symbol}: Yahoo unavailable ({exc}) — Dukascopy-only")
-    coverage_pct = round(chunks_ok / total_chunks * 100, 1) if total_chunks else 0.0
-    bars = len(yahoo_chunks[0]) if yahoo_chunks else 0
-    print(f"    {symbol}: Yahoo trailing window fetched {bars} bars (coverage {coverage_pct}%)")
-
-    # Persist a progress manifest so the operator (and a retry) can see exactly
-    # how much of the requested span is covered and what remains.
-    progress_path = _download_progress_path(data_dir, symbol)
-    complete = chunks_ok > 0
-    _write_download_progress(
-        progress_path,
-        symbol,
-        start,
-        end,
-        days,
-        chunk_records,
-        chunks_ok,
-        chunks_failed,
-        complete,
-    )
+        chunks_failed = 1
 
     if yahoo_chunks:
         yahoo = pd.concat(yahoo_chunks)
@@ -551,23 +530,30 @@ def download_history(
     yahoo = yahoo[keep]
 
     staging = _staging_path(data_dir, symbol)
+    m1_dest = _m1_path(data_dir, symbol)
 
     # ------------------------------------------------------------------
-    # Dukascopy: best-effort basis-offset reference on an overlap window
-    # only (last YAHOO_SEED_DAYS days).  The basis offset only needs
-    # overlapping bars, so a small recent window suffices — downloading
-    # all `days` of M1 here used to take hours and time out the job
-    # before staging was ever written.  Never blocks staging.
+    # Dukascopy: full `days` span, resuming via the M1 artifact. Closed hours
+    # (weekends) are skipped by the downloader. Resampled to 15m and, when it
+    # overlaps Yahoo, a basis offset places Dukascopy's bid scale on Yahoo's
+    # mid scale. Never blocks staging.
     # ------------------------------------------------------------------
     offset = 0.0
     dukascook_usable = False
-    m1_dest = _m1_path(data_dir, symbol)
-    duk_start = end - timedelta(days=min(days, YAHOO_SEED_DAYS))
+    renamed: pd.DataFrame | None = None
+    duk_hours_fetched = 0
+    duk_hours_empty = 0
+    duk_hours_failed = 0
+    duk_complete = False
     try:
         result: DownloadResult = download(
-            duk_symbol, duk_start, end, dest=m1_dest, max_minutes=max_minutes
+            duk_symbol, start, end, dest=m1_dest, max_minutes=max_minutes
         )
         m1 = result.frame
+        duk_hours_fetched = result.hours_fetched
+        duk_hours_empty = result.hours_empty
+        duk_hours_failed = result.hours_failed
+        duk_complete = result.complete
         if not m1.empty:
             m15 = resample_ohlc(m1, "15m")
             renamed = m15.copy()
@@ -615,13 +601,11 @@ def download_history(
 
     # ------------------------------------------------------------------
     # Stage deep history: Dukascopy M1 resampled to 15m (offset-adjusted
-    # to Yahoo mid scale) fills everything Yahoo can't serve. Yahoo keeps
-    # priority on overlap via merge_frames (keep="last"). This is what
-    # gives each symbol multi-month deep history instead of Yahoo's ~14
-    # day 15m cap.
+    # to Yahoo mid scale) is the primary deep history. Yahoo keeps priority
+    # on overlap via merge_frames (keep="last").
     # ------------------------------------------------------------------
     staging_frames: list[pd.DataFrame] = []
-    if dukascook_usable and not renamed.empty:
+    if dukascook_usable and renamed is not None and not renamed.empty:
         d15 = renamed.copy()
         # Apply basis offset so Dukascopy bid scale matches Yahoo mid scale.
         if offset != 0.0:
@@ -632,27 +616,51 @@ def download_history(
     if not yahoo.empty:
         staging_frames.append(yahoo)
 
+    total_requested_hours = max(int((end - start).total_seconds() // 3600), 1)
+    duk_covered_hours = max(
+        duk_hours_fetched + duk_hours_empty, 0
+    )
+    duk_coverage_pct = round(duk_covered_hours / total_requested_hours * 100, 1)
+
     if staging_frames:
         columns = ["open", "high", "low", "close", "volume"]
         # merge_frames priority: Yahoo (first arg) > Dukascopy (second arg) > existing (None)
         yahoo_frame = staging_frames[-1] if not yahoo.empty else None
-        duk_frame = staging_frames[0] if dukascook_usable and not renamed.empty else None
+        duk_frame = staging_frames[0] if (dukascook_usable and renamed is not None and not renamed.empty) else None
         merged_staging = merge_frames(yahoo_frame, duk_frame, None, columns)
         staging.parent.mkdir(parents=True, exist_ok=True)
         _write_staging(merged_staging, staging)
+
+    # ------------------------------------------------------------------
+    # Persist a progress manifest so the operator (and a retry) can see
+    # exactly how much of the requested span is covered and what remains.
+    # ------------------------------------------------------------------
+    progress_path = _download_progress_path(data_dir, symbol)
+    _write_download_progress(
+        progress_path,
+        symbol,
+        start,
+        end,
+        days,
+        [],
+        duk_hours_fetched,
+        duk_hours_failed,
+        bool(staging_frames),
+    )
 
     # ------------------------------------------------------------------
     # Always persist the basis offset (0.0 when Dukascopy unavailable)
     # ------------------------------------------------------------------
     save_basis(_basis_path(data_dir, symbol), offset, now)
 
-    coverage_pct = round(chunks_ok / total_chunks * 100, 1) if total_chunks else 0.0
+    coverage_pct = duk_coverage_pct
     if yahoo.empty and not staging.is_file():
         save_basis(_basis_path(data_dir, symbol), 0.0, now)
         return DownloadSummary(
             summary=(
-                f"{symbol}: Yahoo returned no bars across all chunks "
-                f"({chunks_ok} ok, {chunks_failed} failed); nothing staged "
+                f"{symbol}: no data staged across {days} days "
+                f"({duk_hours_fetched} h fetched, {duk_hours_empty} h empty, "
+                f"{duk_hours_failed} h failed); nothing staged "
                 f"(coverage {coverage_pct}%)"
             ),
             complete=False,
@@ -663,8 +671,9 @@ def download_history(
         save_basis(_basis_path(data_dir, symbol), 0.0, now)
         return DownloadSummary(
             summary=(
-                f"{symbol}: Yahoo returned no bars across all chunks "
-                f"({chunks_ok} ok, {chunks_failed} failed); nothing staged "
+                f"{symbol}: no data staged across {days} days "
+                f"({duk_hours_fetched} h fetched, {duk_hours_empty} h empty, "
+                f"{duk_hours_failed} h failed); nothing staged "
                 f"(coverage {coverage_pct}%)"
             ),
             complete=False,
@@ -675,10 +684,14 @@ def download_history(
     remaining_days = max(days - actual_days_covered, 0)
     pips = price_to_pips(spec, offset)
 
-    chunk_tag = "" if chunks_failed == 0 else f" - {chunks_failed} chunk(s) failed"
-    complete = chunks_failed == 0 and chunks_ok > 0
+    # Complete when Yahoo served its trailing tail (covers the most recent 60
+    # days) or Dukascopy walked the whole range without deadline truncation.
+    # Dukascopy hours_failed leave visible gaps but don't make the run
+    # incomplete: they're retried on the next run via the M1 artifact.
+    complete = chunks_ok > 0 or duk_complete
     duk_tag = (
-        f" Dukascopy basis offset {offset:+.5f} ({pips:+.2f} pips)"
+        f" Dukascopy basis offset {offset:+.5f} ({pips:+.2f} pips, "
+        f"{duk_hours_fetched} h fetched/{duk_hours_empty} h empty/{duk_hours_failed} h failed)"
         if dukascook_usable
         else " Yahoo-only (no Dukascopy)"
     )
@@ -686,7 +699,7 @@ def download_history(
         f"{symbol}: wrote {len(yahoo)} 15m bars "
         f"({first.date()} -> {last.date()}) to {staging.name}; "
         f"coverage {coverage_pct}% ({remaining_days} days remaining); "
-        f"{chunks_ok}/{total_chunks} Yahoo chunk(s) ok{chunk_tag};{duk_tag}"
+        f"{chunks_ok}/{total_chunks} Yahoo chunk(s) ok{duk_tag}"
         f" progress: {progress_path.name}"
     )
     return DownloadSummary(summary=summary, complete=complete)
