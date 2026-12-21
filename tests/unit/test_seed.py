@@ -879,6 +879,60 @@ def test_seed_archive_staging_merges_without_basis_file(tmp_path: Path) -> None:
     assert len(requests) == 0  # no Yahoo request at all
 
 
+def test_seed_sample_count_estimates_trend_pullback_samples(tmp_path: Path, capsys) -> None:
+    """Finding H: learn estimates trend_pullback samples per pair from archive span
+    and warns when below min_samples=300, so starved symbols are visible rather than
+    silently passed to training."""
+    data_dir = tmp_path / "data"
+    history = data_dir / "history"
+    history.mkdir(parents=True, exist_ok=True)
+
+    now = datetime(2025, 1, 31, 12, 0, tzinfo=UTC)
+    min_days = 1
+
+    # 45 days of 15m bars -> est 45*96*0.05 = 216 samples < 300 (warn).
+    span_ts = pd.date_range("2024-12-15", periods=45 * 96, freq="15min", tz="UTC")
+    short_frame = pd.DataFrame(
+        {
+            "open": [1.1000] * len(span_ts),
+            "high": [1.1005] * len(span_ts),
+            "low": [1.0995] * len(span_ts),
+            "close": [1.1000] * len(span_ts),
+            "volume": [100.0] * len(span_ts),
+        },
+        index=span_ts,
+    )
+
+    archive = CandleArchive(tmp_path / "candles")
+    archive.seed(SYMBOL, "15m", short_frame)
+
+    staging_frame = pd.DataFrame(
+        {
+            "open": [1.1009],
+            "high": [1.1011],
+            "low": [1.1007],
+            "close": [1.1010],
+            "volume": [50.0],
+        },
+        index=pd.DatetimeIndex(["2025-01-31 09:00"], tz="UTC"),
+    )
+    _write_staging(staging_frame, history / f"{SYMBOL}_15m.csv")
+
+    requests: list = []
+
+    def get(url: str, headers) -> tuple[int, str]:
+        requests.append((url, dict(headers)))
+        raise AssertionError("Yahoo must not be fetched when staging exists")
+
+    out = seed_archive(
+        [SYMBOL], archive, data_dir, min_days=min_days, now=now, get=get,
+    )
+    assert len(requests) == 0
+    captured = capsys.readouterr().out + "\n".join(out)
+    assert "trend_pullback samples" in captured
+    assert "min_samples=300" in captured
+
+
 def test_seed_quality_gate_blocks_corrupt_bars(tmp_path: Path) -> None:
     """Finding quality: bars failing the data gate (non-positive prices) are
     never written to the archive; nothing is seeded for that symbol instead."""

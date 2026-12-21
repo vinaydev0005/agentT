@@ -43,6 +43,9 @@ YAHOO_SEED_DAYS = 60
 # Approximate 15m bars per calendar day across trading sessions (used for the
 # coverage estimate shown in the download summary).
 YAHOO_BARS_PER_DAY = 96  # 24h * 4 (conservative upper bound for 15m coverage)
+# Conservative fraction of close candles that emit a trend_pullback signal (used to
+# estimate how many training samples a symbol's span can support vs min_samples=300).
+TREND_PULLBACK_SIGNAL_RATE = 0.05  # ~1 signal per 20 four-hour windows on average
 STAGING_SUFFIX = "_15m.csv"
 BASIS_SUFFIX = "_basis.json"
 M1_SUFFIX = "_m1.csv"
@@ -438,6 +441,30 @@ def _seed_one(
         return f"{symbol}: skipped (quality gate: {'; '.join(corruption)})"
 
     written = archive.seed(symbol, "15m", merged)
+    if written == 0 and archive_exists:
+        new_span = _archive_span_days(archive, symbol, "15m")
+        if short and new_span < min_days:
+            return (
+                f"{symbol}: BOTTLENECK — archive still at {new_span} days "
+                f"(needs {min_days} for min_samples=300); staging data present "
+                f"but not merged. Check download_history wrote staging files for "
+                f"all pairs and Yahoo chunks advanced past 60 days."
+            )
+        return f"{symbol}: up to date"
+
+    # Finding H: estimate trend_pullback sample count from the archive span so
+    # learning is told whether each pair has enough samples (min_samples=300).
+    frame15 = archive.load(symbol, "15m")
+    if len(frame15) > 1:
+        span_days = int((frame15.index[-1] - frame15.index[0]).days)
+        est_samples = int(
+            span_days * YAHOO_BARS_PER_DAY * TREND_PULLBACK_SIGNAL_RATE
+        )
+        if est_samples < 300:
+            print(
+                f"    {symbol}: only ~{est_samples} trend_pullback samples estimable "
+                f"from {span_days} days (min_samples=300); learning may be starved."
+            )
     if written == 0 and archive_exists:
         new_span = _archive_span_days(archive, symbol, "15m")
         if short and new_span < min_days:
