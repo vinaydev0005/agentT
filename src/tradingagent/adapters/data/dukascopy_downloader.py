@@ -37,6 +37,24 @@ TICK_URL = "https://datafeed.dukascopy.com/datafeed/{symbol}/{year}/{month:02d}/
 # request, never before the first and never after the final hour.
 REQUEST_PAUSE_SECONDS = 0.4
 
+# Record size in bytes for a Dukascopy .bi5 tick record (>3I2f = 20 bytes).
+_BI5_RECORD_SIZE = 20
+
+# ms_of_day must be < 3,600,000 (one hour in ms). Any tick at or above this
+# value is invalid and causes the whole hour to be rejected.
+_BI5_MAX_MS_OF_DAY = 3_600_000
+
+
+def _price_divisor(symbol: str) -> int:
+    """Price divisor for converting Dukascopy int prices to decimal.
+
+    JPY pairs are quoted to 3 decimal places (divisor 1000), all others to
+    5 decimal places (divisor 100000). The symbol has no underscore
+    (e.g. "EURUSD", "USDJPY"), so the quote is the last 3 characters.
+    """
+    quote = symbol[-3:]
+    return 1000 if quote == "JPY" else 100_000
+
 # HTTP codes that are retried with backoff (throttling and server errors).
 _TRANSIENT_HTTP_CODES = (429, 500, 502, 503, 504)
 
@@ -184,28 +202,47 @@ def _fetch_bi5(
     return _fetch_hour(symbol, dt, retries=retries, backoff_seconds=backoff_seconds).data
 
 
-def _parse_bi5(data: bytes) -> list[tuple[int, float, float, float, float]]:
+def _parse_bi5(
+    data: bytes, symbol: str
+) -> list[tuple[int, float, float, float, float]]:
     """Parse .bi5 LZMA-compressed tick records.
 
-    Dukascopy .bi5 record: 20 bytes = <i4f (little-endian)
-    - ms_of_day (int32)
-    - ask_price  (float32, price directly e.g. 1.1146)
-    - bid_price  (float32, price directly e.g. 1.1145)
-    - ask_volume (float32)
-    - bid_volume (float32)
+    Dukascopy .bi5 record: 20 bytes = >3I2f (big-endian)
+    - ms_of_day     (uint32): ms from start of the hour
+    - ask_price_int (uint32): price * divisor
+    - bid_price_int (uint32): price * divisor
+    - ask_volume    (float32)
+    - bid_volume    (float32)
 
-    Reading ask/bid as int32 (the old "<iiiff" format) misreads float price
-    bits as integers, producing garbage like 10663 instead of ~1.1146 — that
-    makes Dukascopy look ~10000x too expensive and gets it rejected by the
-    scale sanity check.
+    Price = int / divisor, where divisor is 100000 for most pairs
+    and 1000 for JPY pairs.
+
+    Returns an empty list for zero-byte data (no data for the hour) — that is
+    "no data", not a failure. A corrupted payload that cannot be decompressed
+    also returns an empty list so the caller can treat the hour as failed.
+
+    Rejects a whole hour if any tick has ask < bid, a price ≤ 0, or
+    ms_of_day ≥ 3,600,000 — one bad tick invalidates the entire hour.
     """
-    decompressed = lzma.decompress(data)
-    record_size = 20
-    n_records = len(decompressed) // record_size
-    ticks = []
+    if not data:
+        return []  # zero bytes: "no data for this hour", not a failure (Finding E)
+    decompressed = lzma.decompress(data)  # LZMAError propagates → caller counts as failed hour
+    if len(decompressed) % _BI5_RECORD_SIZE != 0:
+        return []  # malformed decompressed payload: treat as no data
+    n_records = len(decompressed) // _BI5_RECORD_SIZE
+    divisor = _price_divisor(symbol)
+    ticks: list[tuple[int, float, float, float, float]] = []
     for i in range(n_records):
-        chunk = decompressed[i * record_size : (i + 1) * record_size]
-        ms_of_day, ask, bid, ask_vol, bid_vol = struct.unpack("<i4f", chunk)
+        chunk = decompressed[i * _BI5_RECORD_SIZE : (i + 1) * _BI5_RECORD_SIZE]
+        ms_of_day, ask_int, bid_int, ask_vol, bid_vol = struct.unpack(">3I2f", chunk)
+        if ms_of_day >= _BI5_MAX_MS_OF_DAY:
+            return []  # whole hour rejected: tick outside this hour
+        ask = ask_int / divisor
+        bid = bid_int / divisor
+        if ask <= 0 or bid <= 0:
+            return []  # whole hour rejected: non-positive price
+        if ask < bid:
+            return []  # whole hour rejected: inverted spread (ask < bid)
         ticks.append((ms_of_day, ask, bid, ask_vol, bid_vol))
     return ticks
 
@@ -440,7 +477,7 @@ def download_dukascopy_m1(
             hours_empty += 1
         else:
             try:
-                ticks = _parse_bi5(result.data)
+                ticks = _parse_bi5(result.data, symbol)
             except (lzma.LZMAError, struct.error, ValueError):
                 # Undecodable / corrupted / zero-length payload: count the hour
                 # as failed so a partially downloaded hour is never silently

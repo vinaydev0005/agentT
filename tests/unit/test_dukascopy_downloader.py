@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import http.client
 import lzma
+import struct
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -21,11 +22,16 @@ from tradingagent.adapters.data.dukascopy_downloader import (
     REQUEST_PAUSE_SECONDS,
     DownloadResult,
     HourResult,
+    _BI5_MAX_MS_OF_DAY,
+    _BI5_RECORD_SIZE,
+    _parse_bi5,
+    _price_divisor,
     _covered_hours,
     _empty_frame,
     _fetch_bi5,
     _fetch_hour,
     _is_closed_hour,
+    _ticks_to_m1,
     _write_atomic,
     download_dukascopy_m1,
 )
@@ -364,7 +370,7 @@ def _stub_download(
     monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader._fetch_hour", fake_fetch)
     monkeypatch.setattr(
         "tradingagent.adapters.data.dukascopy_downloader._parse_bi5",
-        lambda data: [(0, 1.0, 1.0, 0.1, 0.1)],
+        lambda data, symbol: [(0, 1.0, 1.0, 0.1, 0.1)],
     )
 
     def fake_ticks_to_m1(ticks, base_dt: datetime) -> pd.DataFrame:
@@ -490,7 +496,7 @@ def test_download_undecodable_payload_is_failed_hour(
 
     monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader._fetch_hour", fake_fetch)
 
-    def fake_parse(data):
+    def fake_parse(data, symbol):
         if data == b"corrupt":
             raise lzma.LZMAError("corrupt")
         return [(0, 1.0, 1.0, 0.1, 0.1)]
@@ -688,3 +694,113 @@ def test_covered_hours_requires_at_least_one_minute() -> None:
         index=pd.DatetimeIndex([FIXED_START + timedelta(minutes=30)], tz="UTC"),
     )
     assert _covered_hours(frame) == {int(FIXED_START.timestamp() // 3600)}
+
+
+# ---------------------------------------------------------------------------
+# Price divisor (Finding A: per-pair divisor)
+# ---------------------------------------------------------------------------
+
+
+def test_price_divisor_jpy_is_1000() -> None:
+    assert _price_divisor("USDJPY") == 1000
+    assert _price_divisor("EURJPY") == 1000
+
+
+def test_price_divisor_others_is_100000() -> None:
+    assert _price_divisor("EURUSD") == 100_000
+    assert _price_divisor("GBPUSD") == 100_000
+    assert _price_divisor("USDSEK") == 100_000
+
+
+# ---------------------------------------------------------------------------
+# _parse_bi5 format verification (Finding A: >3I2f big-endian)
+# ---------------------------------------------------------------------------
+
+
+def _build_bi5(ticks: list[tuple[int, int, int, float, float]]) -> bytes:
+    """Build an LZMA-compressed .bi5 payload from tick tuples
+    (ms_of_day, ask_int, bid_int, ask_vol, bid_vol) using >3I2f."""
+    import lzma
+
+    raw = b"".join(
+        struct.pack(">3I2f", ms, ai, bi, av, bv) for ms, ai, bi, av, bv in ticks
+    )
+    return lzma.compress(raw)
+
+
+def test_parse_bi5_returns_empty_for_zero_bytes() -> None:
+    """Finding E: zero bytes = no data, not a failure."""
+    assert _parse_bi5(b"", "EURUSD") == []
+
+
+def test_parse_bi5_converts_price_int_to_decimal() -> None:
+    """Finding A: EURUSD — price = int / 100000, big-endian >3I2f."""
+    # 0 ms: ask 1.11460 -> 111460, bid 1.11450 -> 111450
+    # 30000 ms (minute 30): ask 1.11470 -> 111470, bid 1.11460 -> 111460
+    data = _build_bi5(
+        [
+            (0, 111460, 111450, 1.0, 1.0),
+            (30000, 111470, 111460, 2.0, 2.0),
+        ]
+    )
+    ticks = _parse_bi5(data, "EURUSD")
+    assert len(ticks) == 2
+    assert ticks[0] == (0, 1.1146, 1.1145, 1.0, 1.0)
+    assert ticks[1] == (30000, 1.1147, 1.1146, 2.0, 2.0)
+
+
+def test_parse_bi5_jpy_price_divisor_is_1000() -> None:
+    """Finding A: USDJPY — price = int / 1000."""
+    data = _build_bi5([(0, 149500, 149490, 1.0, 1.0)])
+    ticks = _parse_bi5(data, "USDJPY")
+    assert len(ticks) == 1
+    assert ticks[0] == (0, 149.5, 149.49, 1.0, 1.0)
+
+
+def test_parse_bi5_rejects_ask_less_than_bid() -> None:
+    """A whole hour is rejected when any tick has ask < bid."""
+    data = _build_bi5([(0, 111450, 111460, 1.0, 1.0)])  # ask < bid
+    assert _parse_bi5(data, "EURUSD") == []
+
+
+def test_parse_bi5_rejects_non_positive_price() -> None:
+    """A whole hour is rejected when any tick has price ≤ 0."""
+    data = _build_bi5([(0, 0, 111450, 1.0, 1.0)])  # ask == 0 (unsigned int)
+    assert _parse_bi5(data, "EURUSD") == []
+    # bid < 0 can't be encoded with unsigned int format; a real int price
+    # of 0 is what the feed would emit for a non-positive value.
+    data = _build_bi5([(0, 111450, 0, 1.0, 1.0)])  # bid == 0
+    assert _parse_bi5(data, "EURUSD") == []
+
+
+def test_parse_bi5_rejects_ms_outside_hour() -> None:
+    """A whole hour is rejected when any tick has ms_of_day >= 3,600,000."""
+    data = _build_bi5([(_BI5_MAX_MS_OF_DAY, 111460, 111450, 1.0, 1.0)])
+    assert _parse_bi5(data, "EURUSD") == []
+    data = _build_bi5([(_BI5_MAX_MS_OF_DAY + 1, 111460, 111450, 1.0, 1.0)])
+    assert _parse_bi5(data, "EURUSD") == []
+
+
+def test_parse_bi5_lzma_error_propagates_on_corrupt_bytes() -> None:
+    """Corrupt non-zero bytes raise LZMAError; the caller counts the hour as failed."""
+    with pytest.raises(lzma.LZMAError):
+        _parse_bi5(b"not-lzma-data", "EURUSD")
+
+
+def test_parse_bi5_malformed_decompressed_returns_empty() -> None:
+    """Decompressed payload not a multiple of 20 bytes → treated as no data."""
+    import lzma
+
+    assert _parse_bi5(lzma.compress(b"short"), "EURUSD") == []
+
+
+def test_parse_bi5_ticks_to_m1_with_real_format() -> None:
+    """End-to-end: real-format .bi5 ticks → M1 candles at correct prices."""
+    ticks = _parse_bi5(
+        _build_bi5([(900000, 111460, 111450, 1.0, 1.0)]),  # minute 15 of the hour
+        "EURUSD",
+    )
+    m1 = _ticks_to_m1(ticks, FIXED_START)
+    assert len(m1) == 1
+    assert m1["bid_close"].iloc[0] == pytest.approx(1.1145)
+    assert m1["ask_close"].iloc[0] == pytest.approx(1.1146)
