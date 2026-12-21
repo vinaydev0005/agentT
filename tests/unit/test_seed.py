@@ -11,14 +11,15 @@ import pandas as pd
 import pytest
 
 from tradingagent.adapters.data.dukascopy_downloader import DownloadResult
-from tradingagent.adapters.data.history import save_candles
 from tradingagent.adapters.data.seed import (
     YAHOO_SEED_DAYS,
     DownloadSummary,
     _basis_path,
+    _load_staging,
     _m1_path,
     _staging_path,
     _validate_symbol,
+    _write_staging,
     basis_offset,
     download_history,
     fetch_yahoo_window,
@@ -344,7 +345,8 @@ def test_download_history_staging_holds_yahoo_mid_scale_and_writes_basis(tmp_pat
     # Dukascopy symbol used no underscore.
     assert seen_symbols == ["EURUSD"]
     staging = data_dir / "history" / "EUR_USD_15m.csv"
-    staged = pd.read_csv(staging, index_col=["time"], parse_dates=["time"])
+    staged = _load_staging(staging)
+    assert staged is not None
     # Plain columns only: Yahoo OHLC in archive shape, no bid_/ask_ prefixed columns.
     assert set(staged.columns) == {"open", "high", "low", "close", "volume"}
     # Values are Yahoo mid series (staging holds Yahoo deep history).
@@ -485,7 +487,8 @@ def test_download_history_dukascopy_empty_staging_still_has_yahoo(tmp_path: Path
 
     staging = data_dir / "history" / "EUR_USD_15m.csv"
     assert staging.is_file()
-    staged = pd.read_csv(staging, index_col=["time"], parse_dates=["time"])
+    staged = _load_staging(staging)
+    assert staged is not None
     assert len(staged) == 2
     assert staged["close"].tolist() == pytest.approx([1.1010, 1.1011])
     basis = json.loads((data_dir / "history" / "EUR_USD_basis.json").read_text())
@@ -555,7 +558,8 @@ def test_download_history_scale_mismatch_yahoo_staged_anyway(tmp_path: Path) -> 
 
     staging = data_dir / "history" / "EUR_USD_15m.csv"
     assert staging.is_file()
-    staged = pd.read_csv(staging, index_col=["time"], parse_dates=["time"])
+    staged = _load_staging(staging)
+    assert staged is not None
     assert len(staged) == 2
     basis = json.loads((data_dir / "history" / "EUR_USD_basis.json").read_text())
     assert abs(basis["offset"]) < 1e-9  # Dukascopy not usable → 0.0 offset
@@ -634,7 +638,8 @@ def test_download_history_partial_stages_and_does_not_raise(tmp_path: Path) -> N
     # Does not raise; stages the Yahoo result even though Dukascopy was partial.
     staging = data_dir / "history" / "EUR_USD_15m.csv"
     assert staging.is_file()
-    staged = pd.read_csv(staging, index_col=["time"], parse_dates=["time"])
+    staged = _load_staging(staging)
+    assert staged is not None
     assert len(staged) == 2
     assert staged["close"].tolist() == pytest.approx([1.1010, 1.1011])
     # Summary reports Yahoo chunks only — Dukascopy failures are internal prints,
@@ -681,7 +686,8 @@ def test_seed_archive_merges_yahoo_mid_scale_staging(tmp_path: Path) -> None:
 
     # Pre-write staging: Yahoo mid-scale bars (one overlapping nothing in the
     # archive's range boundary issue — here one at `overlap` mid 1.1010 plus a
-    # staging-only bar at `staging_only`).
+    # staging-only bar at `staging_only`). Written with the format-version header
+    # so _load_staging trusts it (Finding G).
     staging_frame = pd.DataFrame(
         {
             "open": [1.1009, 1.1019],
@@ -692,7 +698,7 @@ def test_seed_archive_merges_yahoo_mid_scale_staging(tmp_path: Path) -> None:
         },
         index=pd.DatetimeIndex([overlap, staging_only], tz="UTC"),
     )
-    save_candles(staging_frame, history / f"{SYMBOL}_15m.csv")
+    _write_staging(staging_frame, history / f"{SYMBOL}_15m.csv")
 
     # Stub Yahoo: must NOT be fetched since archive is long and staging exists.
     requests: list = []
@@ -760,7 +766,7 @@ def test_seed_archive_staging_merges_without_basis_file(tmp_path: Path) -> None:
         },
         index=pd.DatetimeIndex([staging_bar], tz="UTC"),
     )
-    save_candles(staging_frame, history / f"{SYMBOL}_15m.csv")
+    _write_staging(staging_frame, history / f"{SYMBOL}_15m.csv")
     basis_path = history / f"{SYMBOL}_basis.json"
     assert not basis_path.is_file()  # none pre-written
 

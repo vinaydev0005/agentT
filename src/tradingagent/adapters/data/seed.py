@@ -21,7 +21,7 @@ from tradingagent.adapters.data.dukascopy_downloader import (
     DownloadResult,
     download_dukascopy_m1,
 )
-from tradingagent.adapters.data.history import load_history, resample_ohlc, save_candles
+from tradingagent.adapters.data.history import resample_ohlc, save_candles
 from tradingagent.adapters.data.yahoo_provider import (
     _MAX_DAYS,
     HEADERS,
@@ -44,6 +44,11 @@ YAHOO_BARS_PER_DAY = 96  # 24h * 4 (conservative upper bound for 15m coverage)
 STAGING_SUFFIX = "_15m.csv"
 BASIS_SUFFIX = "_basis.json"
 M1_SUFFIX = "_m1.csv"
+# Format version of staged files. Files written before this version was
+# introduced (e.g. by the old buggy Dukascopy parser) carry no version marker
+# and are discarded by the loader — old data can never be re-seeded (Finding G).
+STAGING_FORMAT_VERSION = "2"
+_STAGING_VERSION_PREFIX = "# format_version: "
 
 # Dukascopy symbol shape used for path building: uppercase alnum pair separated
 # by a single underscore (e.g. "EUR_USD"). Paths are built from unvalidated
@@ -234,6 +239,51 @@ def _m1_path(data_dir: Path, symbol: str) -> Path:
     return Path(data_dir) / "history" / f"{symbol}{M1_SUFFIX}"
 
 
+def _write_staging(frame: pd.DataFrame, path: Path) -> None:
+    """Write a staging file with a format-version header line.
+
+    The header (`# format_version: 2`) is written as the first line so the
+    loader can reject files written by an older (buggy) parser. The CSV
+    itself follows on the line after and is parsed by pandas with comment
+    handling so the header line is ignored.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as fh:
+        fh.write(f"{_STAGING_VERSION_PREFIX}{STAGING_FORMAT_VERSION}\n")
+    # Append the CSV after the header. pandas.read_csv treats '#' as a comment
+    # by default, so the version line is skipped.
+    with path.open("a", encoding="utf-8") as fh:
+        frame.to_csv(fh, index_label="time")
+
+
+def _load_staging(path: Path) -> pd.DataFrame | None:
+    """Load a staging file, validating its format-version header.
+
+    Returns None when the file is missing, unreadable, or carries no (or an
+    old) version marker — old data written by the buggy parser is never
+    trusted (Finding G).
+    """
+    path = Path(path)
+    if not path.is_file():
+        return None
+    try:
+        first_line = path.read_text(encoding="utf-8").splitlines()[0]
+    except (OSError, IndexError):
+        return None
+    if not first_line.startswith(_STAGING_VERSION_PREFIX):
+        return None  # unversioned: written before the format existed
+    version = first_line[len(_STAGING_VERSION_PREFIX) :].strip()
+    if version != STAGING_FORMAT_VERSION:
+        return None  # wrong version: discard
+    try:
+        frame = pd.read_csv(
+            path, comment="#", index_col=["time"], parse_dates=["time"]
+        )
+        return frame
+    except Exception:  # unreadable staging file: ignore it
+        return None
+
+
 def _archive_span_days(archive: CandleArchive, symbol: str, timeframe: str) -> int:
     """Days spanned by the archive file, or 0 when missing/empty."""
     frame = archive.load(symbol, timeframe)
@@ -335,12 +385,10 @@ def _seed_one(
 
     # Read staged data (Yahoo mid-scale deep history written by download_history;
     # it is already on Yahoo's mid scale — no basis offset is applied here).
+    # Files without the current format version marker are discarded (Finding G).
     staged = None
     if staging.is_file():
-        try:
-            staged = load_history(staging, "generic")
-        except Exception:  # unreadable staging file: ignore it
-            staged = None
+        staged = _load_staging(staging)
 
     if not short and staged is None:
         return f"{symbol}: up to date"
@@ -591,7 +639,7 @@ def download_history(
         duk_frame = staging_frames[0] if dukascook_usable and not renamed.empty else None
         merged_staging = merge_frames(yahoo_frame, duk_frame, None, columns)
         staging.parent.mkdir(parents=True, exist_ok=True)
-        save_candles(merged_staging, staging)
+        _write_staging(merged_staging, staging)
 
     # ------------------------------------------------------------------
     # Always persist the basis offset (0.0 when Dukascopy unavailable)
@@ -609,8 +657,9 @@ def download_history(
             ),
             complete=False,
         )
-    staged = load_history(staging, "generic") if staging.is_file() else pd.DataFrame()
-    if staged.empty and yahoo.empty:
+    staged = _load_staging(staging) if staging.is_file() else None
+    staged_empty = staged is None or staged.empty
+    if staged_empty and yahoo.empty:
         save_basis(_basis_path(data_dir, symbol), 0.0, now)
         return DownloadSummary(
             summary=(
@@ -620,9 +669,9 @@ def download_history(
             ),
             complete=False,
         )
-    first = staged.index.min() if not staged.empty else yahoo.index.min()
-    last = staged.index.max() if not staged.empty else yahoo.index.max()
-    actual_days_covered = int((last - first).days) if len(staged) > 1 else 0
+    first = staged.index.min() if not staged_empty else yahoo.index.min()
+    last = staged.index.max() if not staged_empty else yahoo.index.max()
+    actual_days_covered = int((last - first).days) if not staged_empty and len(staged) > 1 else 0
     remaining_days = max(days - actual_days_covered, 0)
     pips = price_to_pips(spec, offset)
 
