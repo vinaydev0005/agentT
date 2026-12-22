@@ -721,9 +721,7 @@ def _build_bi5(ticks: list[tuple[int, int, int, float, float]]) -> bytes:
     (ms_of_day, ask_int, bid_int, ask_vol, bid_vol) using >3I2f."""
     import lzma
 
-    raw = b"".join(
-        struct.pack(">3I2f", ms, ai, bi, av, bv) for ms, ai, bi, av, bv in ticks
-    )
+    raw = b"".join(struct.pack(">3I2f", ms, ai, bi, av, bv) for ms, ai, bi, av, bv in ticks)
     return lzma.compress(raw)
 
 

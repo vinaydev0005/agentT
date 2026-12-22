@@ -281,9 +281,7 @@ def _load_staging(path: Path) -> pd.DataFrame | None:
     if version != STAGING_FORMAT_VERSION:
         return None  # wrong version: discard
     try:
-        frame = pd.read_csv(
-            path, comment="#", index_col=["time"], parse_dates=["time"]
-        )
+        frame = pd.read_csv(path, comment="#", index_col=["time"], parse_dates=["time"])
         return frame
     except Exception:  # unreadable staging file: ignore it
         return None
@@ -457,9 +455,7 @@ def _seed_one(
     frame15 = archive.load(symbol, "15m")
     if len(frame15) > 1:
         span_days = int((frame15.index[-1] - frame15.index[0]).days)
-        est_samples = int(
-            span_days * YAHOO_BARS_PER_DAY * TREND_PULLBACK_SIGNAL_RATE
-        )
+        est_samples = int(span_days * YAHOO_BARS_PER_DAY * TREND_PULLBACK_SIGNAL_RATE)
         if est_samples < 300:
             print(
                 f"    {symbol}: only ~{est_samples} trend_pullback samples estimable "
@@ -655,9 +651,7 @@ def download_history(
         staging_frames.append(yahoo)
 
     total_requested_hours = max(int((end - start).total_seconds() // 3600), 1)
-    duk_covered_hours = max(
-        duk_hours_fetched + duk_hours_empty, 0
-    )
+    duk_covered_hours = max(duk_hours_fetched + duk_hours_empty, 0)
     duk_coverage_pct = round(duk_covered_hours / total_requested_hours * 100, 1)
 
     if staging_frames:

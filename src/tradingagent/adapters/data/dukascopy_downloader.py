@@ -55,6 +55,7 @@ def _price_divisor(symbol: str) -> int:
     quote = symbol[-3:]
     return 1000 if quote == "JPY" else 100_000
 
+
 # HTTP codes that are retried with backoff (throttling and server errors).
 _TRANSIENT_HTTP_CODES = (429, 500, 502, 503, 504)
 
@@ -202,9 +203,7 @@ def _fetch_bi5(
     return _fetch_hour(symbol, dt, retries=retries, backoff_seconds=backoff_seconds).data
 
 
-def _parse_bi5(
-    data: bytes, symbol: str
-) -> list[tuple[int, float, float, float, float]]:
+def _parse_bi5(data: bytes, symbol: str) -> list[tuple[int, float, float, float, float]]:
     """Parse .bi5 LZMA-compressed tick records.
 
     Dukascopy .bi5 record: 20 bytes = >3I2f (big-endian)

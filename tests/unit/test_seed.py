@@ -412,9 +412,7 @@ def test_download_history_dukascopy_called_with_full_range_not_just_overlap(
     )
 
     def get(url: str, headers) -> tuple[int, str]:
-        quote = {
-            k: [float(v) for v in yahoo[k]] for k in ("open", "high", "low", "close")
-        }
+        quote = {k: [float(v) for v in yahoo[k]] for k in ("open", "high", "low", "close")}
         quote["volume"] = [50.0]
         body = {
             "chart": {
@@ -925,7 +923,12 @@ def test_seed_sample_count_estimates_trend_pullback_samples(tmp_path: Path, caps
         raise AssertionError("Yahoo must not be fetched when staging exists")
 
     out = seed_archive(
-        [SYMBOL], archive, data_dir, min_days=min_days, now=now, get=get,
+        [SYMBOL],
+        archive,
+        data_dir,
+        min_days=min_days,
+        now=now,
+        get=get,
     )
     assert len(requests) == 0
     captured = capsys.readouterr().out + "\n".join(out)
@@ -977,7 +980,12 @@ def test_seed_quality_gate_blocks_corrupt_bars(tmp_path: Path) -> None:
         raise AssertionError("Yahoo must not be fetched when staging exists")
 
     out = seed_archive(
-        [SYMBOL], archive, data_dir, min_days=1, now=now, get=get,
+        [SYMBOL],
+        archive,
+        data_dir,
+        min_days=1,
+        now=now,
+        get=get,
     )
     # Staging's valid bar was NOT merged because the merged frame contains bad bars.
     assert len(requests) == 0
@@ -1031,7 +1039,12 @@ def test_seed_keeps_data_between_runs_staging_persisted(tmp_path: Path) -> None:
 
     # First run: merges staging.
     first = seed_archive(
-        [SYMBOL], archive, data_dir, min_days=1, now=now, get=get,
+        [SYMBOL],
+        archive,
+        data_dir,
+        min_days=1,
+        now=now,
+        get=get,
     )
     assert len(requests) == 0
     loaded = archive.load(SYMBOL, "15m")
@@ -1041,7 +1054,12 @@ def test_seed_keeps_data_between_runs_staging_persisted(tmp_path: Path) -> None:
 
     # Second run: archive now long and staging still present -> merges again idempotently.
     second = seed_archive(
-        [SYMBOL], archive, data_dir, min_days=1, now=now, get=get,
+        [SYMBOL],
+        archive,
+        data_dir,
+        min_days=1,
+        now=now,
+        get=get,
     )
     assert len(requests) == 0
     loaded_again = archive.load(SYMBOL, "15m")
@@ -1169,9 +1187,7 @@ def test_end_to_end_download_history_twice_resumes_and_stages(tmp_path: Path) ->
     )
 
     def get(url: str, headers) -> tuple[int, str]:
-        quote = {
-            k: [float(v) for v in yahoo[k]] for k in ("open", "high", "low", "close")
-        }
+        quote = {k: [float(v) for v in yahoo[k]] for k in ("open", "high", "low", "close")}
         quote["volume"] = [float(v) for v in yahoo["volume"]]
         stamps = [int(ts.timestamp()) for ts in yahoo.index]
         body = {
@@ -1187,7 +1203,12 @@ def test_end_to_end_download_history_twice_resumes_and_stages(tmp_path: Path) ->
 
     # Run 1: full Dukascopy span (365 days) + Yahoo 60d tail. Staging written.
     r1 = download_history(
-        SYMBOL, days=365, now=now, data_dir=data_dir, get=get, download=download,
+        SYMBOL,
+        days=365,
+        now=now,
+        data_dir=data_dir,
+        get=get,
+        download=download,
     )
     assert r1.complete is True
     staging = data_dir / "history" / "EUR_USD_15m.csv"
@@ -1197,7 +1218,12 @@ def test_end_to_end_download_history_twice_resumes_and_stages(tmp_path: Path) ->
 
     # Run 2: staging survives; re-running completes from Yahoo tail again.
     r2 = download_history(
-        SYMBOL, days=365, now=now, data_dir=data_dir, get=get, download=download,
+        SYMBOL,
+        days=365,
+        now=now,
+        data_dir=data_dir,
+        get=get,
+        download=download,
     )
     assert r2.complete is True
     staged = _load_staging(staging)
