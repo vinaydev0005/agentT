@@ -1068,7 +1068,9 @@ def test_seed_archive_rebuilds_1h_from_complete_hours_only(tmp_path: Path) -> No
     complete_ts = pd.date_range("2025-01-01 00:00", "2025-01-02 23:45", freq="15min", tz="UTC")
     # 2 full days = 96 bars/day = 192 bars; hour 2025-01-02 23:XX complete. Then append
     # a partial hour on 2025-01-03 00:00/00:15/00:30 (missing 00:45) -> incomplete hour.
-    partial_ts = pd.DatetimeIndex(["2025-01-03 00:00", "2025-01-03 00:15", "2025-01-03 00:30"], tz="UTC")
+    partial_ts = pd.DatetimeIndex(
+        ["2025-01-03 00:00", "2025-01-03 00:15", "2025-01-03 00:30"], tz="UTC"
+    )
     all_ts = complete_ts.append(partial_ts)
 
     n = len(all_ts)

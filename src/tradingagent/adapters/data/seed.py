@@ -21,7 +21,7 @@ from tradingagent.adapters.data.dukascopy_downloader import (
     DownloadResult,
     download_dukascopy_m1,
 )
-from tradingagent.adapters.data.history import resample_ohlc, save_candles
+from tradingagent.adapters.data.history import resample_ohlc
 from tradingagent.adapters.data.yahoo_provider import (
     _MAX_DAYS,
     HEADERS,
@@ -529,7 +529,6 @@ def download_history(
     # ------------------------------------------------------------------
     yahoo_chunks: list[pd.DataFrame] = []
     chunks_ok = 0
-    chunks_failed = 0
     total_chunks = 0
     try:
         # No `start`: fetch_yahoo_window then uses range=60d (works) rather
@@ -548,7 +547,6 @@ def download_history(
             chunks_ok = 1
     except DataUnavailableError as exc:
         print(f"    {symbol}: Yahoo unavailable ({exc}) — Dukascopy-only")
-        chunks_failed = 1
 
     if yahoo_chunks:
         yahoo = pd.concat(yahoo_chunks)
@@ -666,7 +664,11 @@ def download_history(
         columns = ["open", "high", "low", "close", "volume"]
         # merge_frames priority: Yahoo (first arg) > Dukascopy (second arg) > existing (None)
         yahoo_frame = staging_frames[-1] if not yahoo.empty else None
-        duk_frame = staging_frames[0] if (dukascook_usable and renamed is not None and not renamed.empty) else None
+        duk_frame = (
+            staging_frames[0]
+            if (dukascook_usable and renamed is not None and not renamed.empty)
+            else None
+        )
         merged_staging = merge_frames(yahoo_frame, duk_frame, None, columns)
         staging.parent.mkdir(parents=True, exist_ok=True)
         _write_staging(merged_staging, staging)

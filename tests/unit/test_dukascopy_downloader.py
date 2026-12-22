@@ -19,18 +19,17 @@ import pandas as pd
 import pytest
 
 from tradingagent.adapters.data.dukascopy_downloader import (
+    _BI5_MAX_MS_OF_DAY,
     REQUEST_PAUSE_SECONDS,
     DownloadResult,
     HourResult,
-    _BI5_MAX_MS_OF_DAY,
-    _BI5_RECORD_SIZE,
-    _parse_bi5,
-    _price_divisor,
     _covered_hours,
     _empty_frame,
     _fetch_bi5,
     _fetch_hour,
     _is_closed_hour,
+    _parse_bi5,
+    _price_divisor,
     _ticks_to_m1,
     _write_atomic,
     download_dukascopy_m1,
