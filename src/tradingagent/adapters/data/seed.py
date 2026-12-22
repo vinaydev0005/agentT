@@ -720,9 +720,7 @@ def download_history(
     else:
         first = yahoo.index.min()
         last = yahoo.index.max()
-    actual_days_covered = (
-        int((last - first).days) if staged is not None and len(staged) > 1 else 0
-    )
+    actual_days_covered = int((last - first).days) if staged is not None and len(staged) > 1 else 0
     remaining_days = max(days - actual_days_covered, 0)
     pips = price_to_pips(spec, offset)
 
