@@ -429,6 +429,42 @@ def _cmd_proposals(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_probe_sources(args: argparse.Namespace) -> int:
+    """Manual diagnostic (Phase 0): measure what the candidate deep-history
+    sources actually return from this network. Prints a report and saves it
+    next to the database (data/probe-sources.txt) so the workflow artifact
+    carries it. A failing source is a measurement, not a command failure, so
+    the exit code stays 0 unless configuration itself cannot load."""
+    import os
+
+    from tradingagent.adapters.data.source_probe import (
+        PROBE_FX_SYMBOLS,
+        build_report,
+        probe_dukascopy,
+        probe_histdata,
+        probe_twelvedata,
+        probe_yahoo,
+    )
+    from tradingagent.config.loader import load_config
+
+    config = load_config(Path(args.config_dir))
+    configured = list(config.symbols.forex.symbols)
+    symbols = [s for s in PROBE_FX_SYMBOLS if s in configured] or configured[:4]
+    duka_names = [s.replace("_", "") for s in symbols]
+
+    duka = probe_dukascopy(duka_names, datetime.now(UTC))
+    histdata = probe_histdata()
+    twelvedata = probe_twelvedata(api_key=os.environ.get("TWELVEDATA_API_KEY", ""))
+    yahoo = probe_yahoo(symbol=symbols[0] if symbols else "EUR_USD")
+    report = build_report(duka, histdata, twelvedata, yahoo)
+    print(report)
+    artifact = Path(args.db).parent / "probe-sources.txt"
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    artifact.write_text(report + "\n", encoding="utf-8")
+    print(f"probe report saved to {artifact}")
+    return 0
+
+
 def _cmd_approve(args: argparse.Namespace) -> int:
     return _control(args, "approve", [args.id])
 
@@ -511,6 +547,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     add_common(verify)
     verify.set_defaults(func=_cmd_verify_staging)
+
+    probe = sub.add_parser(
+        "probe-sources",
+        help="manual diagnostic: measure what candidate deep-history sources return",
+    )
+    add_common(probe)
+    probe.set_defaults(func=_cmd_probe_sources)
 
     status = sub.add_parser("status", help="show the agent's state")
     add_common(status)

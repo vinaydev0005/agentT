@@ -26,8 +26,9 @@ pair (e.g. EUR_USD 191h fetched / 168h empty / 117h failed); staging coverage ~3
   breaker (25 consecutive hour failures or >30% of last 100 → abort `blocked`),
   newest-first walk + resume, contiguity (longest gap-free run ending at the latest
   closed bar, closure-aware via FxCalendar), honest reporting (remaining_days from
-  the contiguous run; `complete = duk_complete and not blocked`). Status: IN PROGRESS (code+tests done, commit pending)
+  the contiguous run; `complete = duk_complete and not blocked`). Status: DONE (1338067)
 - Phase 0 (#16) — `probe-sources.yml` (manual only) + `docs/data-sources.md`.
+  Status: code committed, first probe run pending (dispatch after push).
 - Phase 3 (#17) — implement the deep-history source the probe proves out.
 - Phase 4 (#18) — cache `data/history/` in full-pipeline.yml (staging-format-version
   key, restore-before, save-always, disjoint from worker `state-v1-` namespace).
@@ -39,4 +40,4 @@ pair (e.g. EUR_USD 191h fetched / 168h empty / 117h failed); staging coverage ~3
 ## Commit log (this effort)
 
 - 38c8ade — fix(pipeline): replace inline staging verifier with verify-staging CLI (Finding 1)
-- (pending Phase 2)
+- 1338067 — fix(downloader): fail fast, stop on circuit breaker, walk newest-first, report honest coverage (Findings 2, 3, 4)
