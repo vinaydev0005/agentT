@@ -176,13 +176,13 @@ def test_fetch_hour_always_429_is_failed_not_raised(
     sleeps: list[float] = []
     monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
 
-    _install_urlopen(monkeypatch, [_FakeHTTPError(429)] * 5)
+    _install_urlopen(monkeypatch, [_FakeHTTPError(429)] * 4)
 
     result = _fetch_hour(SYMBOL, FIXED_START)
 
     assert result.data is None
     assert result.failed is True
-    assert sleeps == [2.0, 4.0, 8.0, 16.0, 32.0]
+    assert sleeps == [2.0, 4.0, 8.0]
 
 
 def test_fetch_hour_urlerror_is_failed_not_empty(
@@ -206,13 +206,13 @@ def test_fetch_hour_timeout_error_is_transient(monkeypatch: pytest.MonkeyPatch) 
     """TimeoutError is a transient connection failure: retried then failed, never raised."""
     sleeps: list[float] = []
     monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
-    _install_urlopen(monkeypatch, [TimeoutError("timed out")] * 5)
+    _install_urlopen(monkeypatch, [TimeoutError("timed out")] * 4)
 
     result = _fetch_hour(SYMBOL, FIXED_START)
 
     assert result.data is None
     assert result.failed is True
-    assert sleeps == [2.0, 4.0, 8.0, 16.0, 32.0]
+    assert sleeps == [2.0, 4.0, 8.0]
 
 
 def test_fetch_hour_socket_timeout_is_transient(
@@ -274,16 +274,16 @@ def test_fetch_hour_404_is_empty_not_failed_not_retried(
     assert sleeps == []  # not retried
 
 
-def test_backoff_sequence_is_2_4_8_16_32(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The backoff sequence is exactly 2, 4, 8, 16, 32 (sleep injected)."""
+def test_backoff_sequence_is_2_4_8(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The backoff sequence is exactly 2, 4, 8 with the 3-retry fail-fast policy."""
     sleeps: list[float] = []
     monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
 
-    _install_urlopen(monkeypatch, [_FakeHTTPError(429)] * 5)
+    _install_urlopen(monkeypatch, [_FakeHTTPError(429)] * 4)
 
     _fetch_hour(SYMBOL, FIXED_START)
 
-    assert sleeps == [2.0, 4.0, 8.0, 16.0, 32.0]
+    assert sleeps == [2.0, 4.0, 8.0]
 
 
 # ---------------------------------------------------------------------------
@@ -801,3 +801,141 @@ def test_parse_bi5_ticks_to_m1_with_real_format() -> None:
     assert len(m1) == 1
     assert m1["bid_close"].iloc[0] == pytest.approx(1.1145)
     assert m1["ask_close"].iloc[0] == pytest.approx(1.1146)
+
+
+# ---------------------------------------------------------------------------
+# fail-fast fetch + circuit breaker + newest-first walk (Phase 2)
+# ---------------------------------------------------------------------------
+
+
+def test_fetch_hour_gives_up_after_three_retries_with_15s_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dropped connection must not eat 4 minutes: 3 retries, 15s timeout.
+
+    Worst case per failed hour is 4 x 15s connect + 2 + 4 + 8s backoff, not the
+    old 6 x 30s + 62s that burned hundreds of the bootstrap's minutes.
+    """
+    calls: list[tuple[str, int]] = []
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+
+    def fake_open(url, timeout=30):
+        calls.append((url, timeout))
+        raise OSError("connection dropped")
+
+    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader.urlopen", fake_open)
+
+    result = _fetch_hour(SYMBOL, FIXED_START)
+
+    assert result.data is None
+    assert result.failed is True
+    assert len(calls) == 4  # initial attempt + 3 retries
+    assert all(timeout == 15 for _, timeout in calls)
+    assert sleeps == [2.0, 4.0, 8.0]
+
+
+def test_download_breaks_after_25_consecutive_failed_hours(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """25 consecutive failures => the run aborts marked blocked, not 310 dead minutes."""
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    def fake_fetch(symbol, dt, deadline=None, **kwargs):
+        return HourResult(data=None, failed=True)
+
+    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader._fetch_hour", fake_fetch)
+
+    # Monday 24h + two Tuesday hours: at least 25 fetchable hours.
+    result = download_dukascopy_m1(SYMBOL, FIXED_START, datetime(2024, 1, 2, 2, 0, tzinfo=UTC))
+
+    assert result.blocked is True
+    assert result.complete is False
+    assert result.hours_failed == 25  # stopped at the threshold, no open-ended grind
+    assert "25 consecutive" in result.blocked_reason
+
+
+def test_download_breaks_when_over_30_percent_of_last_100_hours_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Failures spread one-in-three (never 25 in a row) still trip the breaker."""
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    counter = {"n": 0}
+
+    def fake_fetch(symbol, dt, deadline=None, **kwargs):
+        counter["n"] += 1
+        if counter["n"] % 3 == 0:
+            return HourResult(data=None, failed=True)
+        return HourResult(data=b"bi5", failed=False)
+
+    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader._fetch_hour", fake_fetch)
+    monkeypatch.setattr(
+        "tradingagent.adapters.data.dukascopy_downloader._parse_bi5",
+        lambda data, symbol: [],  # every "success" parses to an empty hour
+    )
+
+    # Monday-Friday: ~120 fetchable hours so the 100-hour window can fill.
+    result = download_dukascopy_m1(SYMBOL, FIXED_START, datetime(2024, 1, 6, 0, 0, tzinfo=UTC))
+
+    assert result.blocked is True
+    assert result.complete is False
+    assert result.hours_failed == 33  # 33 of the last 100 attempts failed (33%)
+    assert "33%" in result.blocked_reason
+
+
+def test_download_does_not_break_below_the_thresholds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Scattered single failures (8% rate, never consecutive) must complete."""
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    counter = {"n": 0}
+
+    def fake_fetch(symbol, dt, deadline=None, **kwargs):
+        counter["n"] += 1
+        if counter["n"] % 10 == 0:
+            return HourResult(data=None, failed=True)
+        return HourResult(data=b"bi5", failed=False)
+
+    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader._fetch_hour", fake_fetch)
+    monkeypatch.setattr(
+        "tradingagent.adapters.data.dukascopy_downloader._parse_bi5", lambda data, symbol: []
+    )
+
+    result = download_dukascopy_m1(SYMBOL, FIXED_START, datetime(2024, 1, 6, 0, 0, tzinfo=UTC))
+
+    assert result.blocked is False
+    assert result.complete is True
+    assert result.hours_failed == 12  # one in ten of ~120 open hours fails
+
+
+def test_download_walks_newest_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The newest closed hour is fetched first: a cut-short run leaves its gap
+    at the oldest end of the year, not right before the Yahoo 60-day tail."""
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    requested: list[datetime] = []
+    outcomes: dict[datetime, HourResult] = {}
+
+    def fake_fetch(symbol, dt, deadline=None, **kwargs):
+        requested.append(dt)
+        return outcomes.get(dt, HourResult(data=b"bi5", failed=False))
+
+    monkeypatch.setattr("tradingagent.adapters.data.dukascopy_downloader._fetch_hour", fake_fetch)
+    monkeypatch.setattr(
+        "tradingagent.adapters.data.dukascopy_downloader._parse_bi5",
+        lambda data, symbol: [(0, 1.0, 1.0, 0.1, 0.1)],
+    )
+
+    def fake_ticks_to_m1(ticks, base_dt):
+        return pd.DataFrame(
+            {"bid_close": [1.0]},
+            index=pd.DatetimeIndex([base_dt], tz="UTC"),
+        )
+
+    monkeypatch.setattr(
+        "tradingagent.adapters.data.dukascopy_downloader._ticks_to_m1", fake_ticks_to_m1
+    )
+
+    result = download_dukascopy_m1(SYMBOL, FIXED_START, FIXED_END)
+
+    assert requested[0] == datetime(2024, 1, 1, 23, 0, tzinfo=UTC)
+    assert requested[-1] == FIXED_START
+    assert requested == sorted(requested, reverse=True)
+    assert result.hours_fetched == 24

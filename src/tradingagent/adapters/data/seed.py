@@ -8,6 +8,7 @@ The 1h file is always the resampling of the merged 15m, so the two timeframes ca
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from collections.abc import Callable
@@ -207,6 +208,54 @@ def merge_frames(
     merged = merged.sort_index()
     merged.index.name = "time"
     return merged[columns]
+
+
+_FIFTEEN_MINUTES = timedelta(minutes=15)
+
+
+def _has_open_missing_bars(missing: pd.DatetimeIndex, calendar: FxCalendar) -> bool:
+    """True when any missing bar falls in a market-open, non-holiday moment.
+
+    Holidays are counted as closures (the market is shut all day), so a bank
+    holiday never breaks a contiguous run. This mirrors the validator's
+    calendar-aware gap logic and keeps DST handling inside FxCalendar.
+    """
+    for ts in missing:
+        moment = ts.to_pydatetime()
+        if calendar.is_holiday(moment):
+            continue
+        if calendar.is_market_open(moment):
+            return True
+    return False
+
+
+def contiguous_days(frame: pd.DataFrame | None, calendar: FxCalendar | None = None) -> float:
+    """The span of the newest gap-free 15m run, in days (weekend-aware).
+
+    Coverage honesty (Finding 4): the OLD metric, `(last - first).days`, walks
+    from the oldest staged bar to the newest and calls a year ~100% covered
+    when a single Friday evening sits next to a Yahoo 60-day tail. The run is
+    anchored at the NEWEST bar and walk backwards: the first gap that is not a
+    weekend/holiday closure ends the run, so the number only ever counts real
+    adjacent bars. Returns 0.0 for empty/one-bar frames.
+    """
+    if frame is None or len(frame) < 2:
+        return 0.0
+    index = frame.index
+    cal = calendar if calendar is not None else FxCalendar()
+    run_start = index[0]
+    for i in range(len(index) - 1, 0, -1):
+        step = index[i] - index[i - 1]
+        if step <= _FIFTEEN_MINUTES:
+            continue
+        missing = pd.date_range(
+            index[i - 1] + _FIFTEEN_MINUTES, index[i] - _FIFTEEN_MINUTES, freq=_FIFTEEN_MINUTES
+        )
+        if missing.empty or not _has_open_missing_bars(missing, cal):
+            continue
+        run_start = index[i]
+        break
+    return float((index[-1] - run_start).total_seconds() / 86400)
 
 
 def load_basis(path: Path) -> float | None:
@@ -645,6 +694,8 @@ def download_history(
     duk_hours_empty = 0
     duk_hours_failed = 0
     duk_complete = False
+    duk_blocked = False
+    duk_blocked_reason = ""
     try:
         result: DownloadResult = download(
             duk_symbol, start, end, dest=m1_dest, max_minutes=max_minutes
@@ -654,6 +705,10 @@ def download_history(
         duk_hours_empty = result.hours_empty
         duk_hours_failed = result.hours_failed
         duk_complete = result.complete
+        duk_blocked = result.blocked
+        duk_blocked_reason = result.blocked_reason
+        if duk_blocked:
+            print(f"    {symbol}: BLOCKED - {duk_blocked_reason}")
         if not m1.empty:
             m15 = resample_ohlc(m1, "15m")
             renamed = m15.copy()
@@ -783,29 +838,43 @@ def download_history(
     if staged is not None and not staged.empty:
         first = staged.index.min()
         last = staged.index.max()
+        staged_count = len(staged)
     else:
         first = yahoo.index.min()
         last = yahoo.index.max()
-    actual_days_covered = int((last - first).days) if staged is not None and len(staged) > 1 else 0
-    remaining_days = max(days - actual_days_covered, 0)
+        staged_count = len(yahoo)
+
+    # Honest coverage (Finding 4): the contiguous span ending at the newest
+    # staged bar, not the oldest-to-newest distance. A month of 15m bars at
+    # each end used to print "1 days remaining" over a ~4% staged archive.
+    contig = contiguous_days(staged if staged is not None and not staged.empty else yahoo)
+    actual_days_covered = contig
+    remaining_days = max(int(math.ceil(days - actual_days_covered)), 0)
+    coverage_pct = round(contig / days * 100, 1) if days > 0 else 0.0
     pips = price_to_pips(spec, offset)
 
-    # Complete when Yahoo served its trailing tail (covers the most recent 60
-    # days) or Dukascopy walked the whole range without deadline truncation.
-    # Dukascopy hours_failed leave visible gaps but don't make the run
-    # incomplete: they're retried on the next run via the M1 artifact.
-    complete = chunks_ok > 0 or duk_complete
+    # Complete only when Dukascopy walked the whole range without the deadline
+    # or the circuit breaker cutting it, and it never tripped the breaker
+    # (Finding 4). Yahoo's 60-day tail alone (chunks_ok > 0) never covered 365
+    # days; counting it complete made every pair print green at ~4% coverage.
+    # Failed hours still leave gaps but don't block completeness: they retry
+    # on the next run via the M1 artifact.
+    complete = bool(duk_complete) and not duk_blocked
+    blocked_tag = f" BLOCKED ({duk_blocked_reason})" if duk_blocked else ""
     duk_tag = (
         f" Dukascopy basis offset {offset:+.5f} ({pips:+.2f} pips, "
         f"{duk_hours_fetched} h fetched/{duk_hours_empty} h empty/{duk_hours_failed} h failed)"
         if dukascook_usable
-        else " Yahoo-only (no Dukascopy)"
+        else f" Yahoo-only (no usable Dukascopy; {duk_hours_fetched} h fetched/"
+        f"{duk_hours_empty} h empty/{duk_hours_failed} h failed)"
     )
     summary = (
-        f"{symbol}: wrote {len(yahoo)} 15m bars "
+        f"{symbol}: wrote {staged_count} 15m bars "
         f"({first.date()} -> {last.date()}) to {staging.name}; "
-        f"coverage {coverage_pct}% ({remaining_days} days remaining); "
-        f"{chunks_ok}/{total_chunks} Yahoo chunk(s) ok{duk_tag}"
+        f"contiguous {actual_days_covered:.1f}/{days} days -> coverage {coverage_pct}% "
+        f"({remaining_days} days remaining)"
+        f"{blocked_tag}{duk_tag}; "
+        f"{chunks_ok}/{total_chunks} Yahoo chunk(s) ok"
         f" progress: {progress_path.name}"
     )
     return DownloadSummary(summary=summary, complete=complete)

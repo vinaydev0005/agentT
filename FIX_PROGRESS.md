@@ -21,11 +21,12 @@ pair (e.g. EUR_USD 191h fetched / 168h empty / 117h failed); staging coverage ~3
 
 ## Phase plan (task list #14-#21)
 
-- Phase 1 (#14) — `verify-staging` CLI replaces the inline workflow check. Status: IN PROGRESS
+- Phase 1 (#14) — `verify-staging` CLI replaces the inline workflow check. Status: DONE (38c8ade)
 - Phase 2 (#15) — downloader fail-fast: 15s timeout/3 retries, 403=blocked, circuit
   breaker (25 consecutive hour failures or >30% of last 100 → abort `blocked`),
   newest-first walk + resume, contiguity (longest gap-free run ending at the latest
-  closed bar, closure-aware), honest reporting (remaining_days from the contiguous run).
+  closed bar, closure-aware via FxCalendar), honest reporting (remaining_days from
+  the contiguous run; `complete = duk_complete and not blocked`). Status: IN PROGRESS (code+tests done, commit pending)
 - Phase 0 (#16) — `probe-sources.yml` (manual only) + `docs/data-sources.md`.
 - Phase 3 (#17) — implement the deep-history source the probe proves out.
 - Phase 4 (#18) — cache `data/history/` in full-pipeline.yml (staging-format-version
@@ -37,4 +38,5 @@ pair (e.g. EUR_USD 191h fetched / 168h empty / 117h failed); staging coverage ~3
 
 ## Commit log (this effort)
 
-- (pending Phase 1)
+- 38c8ade — fix(pipeline): replace inline staging verifier with verify-staging CLI (Finding 1)
+- (pending Phase 2)

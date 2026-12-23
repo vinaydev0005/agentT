@@ -6,6 +6,16 @@ errors (429, 5xx, connection timeouts) are retried with exponential backoff,
 and a single failed hour never aborts the whole download -- it is recorded
 as a failed hour and the run continues. Failed hours leave a visible gap in
 the archive rather than a silently missing bar.
+
+The walk is newest-first: hours are fetched from the newest closed hour down to
+`start`, so a run cut short by the deadline or the circuit breaker leaves its
+gap at the OLDEST end of the year (warmed by later runs via the resume
+artifact) instead of in the recent window the seeder merges into the archive.
+
+The circuit breaker stops the run early when the feed is unhealthy: 25
+consecutive failed hours, or more than 30% of the last 100 attempts failed,
+abort the download with `blocked=True` instead of grinding through hundreds of
+doomed requests at ~70 dead seconds each.
 """
 
 from __future__ import annotations
@@ -17,6 +27,7 @@ import re
 import struct
 import tempfile
 import time
+from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -36,6 +47,18 @@ TICK_URL = "https://datafeed.dukascopy.com/datafeed/{symbol}/{year}/{month:02d}/
 # Pause between requests so the downloader is never a burst. After each
 # request, never before the first and never after the final hour.
 REQUEST_PAUSE_SECONDS = 0.4
+
+# Connect/read timeout per .bi5 request. 30s x 6 attempts let ONE dead hour
+# burn ~4 minutes of the deadline; 15s x (3 retries) caps a failed hour at
+# roughly 70 dead seconds (Finding 2).
+_REQUEST_TIMEOUT_SECONDS = 15
+
+# Circuit breaker thresholds (Finding 2): the free feed fails in long stretches,
+# and a run that keeps retrying burns its whole deadline on one dead provider.
+# 25 consecutive failures or >30% of the last 100 attempts => stop cleanly.
+_BREAKER_CONSECUTIVE = 25
+_BREAKER_WINDOW = 100
+_BREAKER_MAX_FAILURE_RATE = 0.30
 
 # Record size in bytes for a Dukascopy .bi5 tick record (>3I2f = 20 bytes).
 _BI5_RECORD_SIZE = 20
@@ -107,6 +130,8 @@ class DownloadResult:
     and `hours_failed` hours that could not be fetched after all retries.
     `complete` is False when the download was cut short by the deadline or
     when any hour failed; the caller can use it to decide whether to re-run.
+    `blocked` marks a circuit-breaker abort (unhealthy feed): `complete` is
+    False and `blocked_reason` says which threshold tripped.
     """
 
     frame: pd.DataFrame
@@ -114,6 +139,8 @@ class DownloadResult:
     hours_empty: int
     hours_failed: int
     complete: bool
+    blocked: bool = False
+    blocked_reason: str = ""
 
 
 def _is_closed_hour(dt: datetime) -> bool:
@@ -133,7 +160,7 @@ def _is_closed_hour(dt: datetime) -> bool:
 def _fetch_hour(
     symbol: str,
     dt: datetime,
-    retries: int = 5,
+    retries: int = 3,
     backoff_seconds: float = 2.0,
     deadline: datetime | None = None,
 ) -> HourResult:
@@ -160,10 +187,11 @@ def _fetch_hour(
     )
     # retries counts the number of retry attempts after the initial request,
     # so the waits are backoff_seconds * 2 ** (n - 1) for n = 1..retries:
-    # 2, 4, 8, 16, 32 with the defaults (each capped at 60s).
+    # 2, 4, 8 with the default 3 retries (each capped at 60s). Worst case per
+    # failed hour is ~4 x 15s connect + 14s backoff, not 4 minutes.
     for attempt in range(1, retries + 2):
         try:
-            with urlopen(url, timeout=30) as resp:
+            with urlopen(url, timeout=_REQUEST_TIMEOUT_SECONDS) as resp:
                 data: bytes = resp.read()
                 return HourResult(data=data, failed=False)
         except HTTPError as e:
@@ -190,7 +218,7 @@ def _fetch_hour(
 def _fetch_bi5(
     symbol: str,
     dt: datetime,
-    retries: int = 5,
+    retries: int = 3,
     backoff_seconds: float = 2.0,
 ) -> bytes | None:
     """Download one hour of .bi5 data with retries.
@@ -440,7 +468,9 @@ def download_dukascopy_m1(
     if not existing_frame.empty:
         all_frames.append(existing_frame)
 
-    current = start.replace(minute=0, second=0, microsecond=0)
+    # Newest-first: start at the last full hour of the requested range and walk
+    # backwards, so a run cut short leaves its gap at the oldest end (Finding 3).
+    current = (end - timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
     deadline: datetime | None = None
     if max_minutes is not None:
         deadline = datetime.now(UTC) + timedelta(minutes=max_minutes)
@@ -449,13 +479,17 @@ def download_dukascopy_m1(
     hours_empty = 0
     hours_failed = 0
     fetched_since_flush = 0
+    consecutive_failures = 0
+    recent_results: deque[int] = deque(maxlen=_BREAKER_WINDOW)
+    blocked = False
+    blocked_reason = ""
 
     def time_left_seconds() -> float:
         if deadline is None:
             return float("inf")
         return max(0.0, (deadline - datetime.now(UTC)).total_seconds())
 
-    while current < end:
+    while current >= start:
         # Check the deadline before each request.
         if deadline is not None and time_left_seconds() <= 0:
             break
@@ -463,18 +497,24 @@ def download_dukascopy_m1(
         hour_key = int(current.timestamp() // 3600)
         if _is_closed_hour(current):
             hours_empty += 1
-            current += timedelta(hours=1)
+            current -= timedelta(hours=1)
             continue
         if hour_key in covered:
-            current += timedelta(hours=1)
+            current -= timedelta(hours=1)
             continue
 
         result = _fetch_hour(symbol, current, deadline=deadline)
         if result.failed:
             hours_failed += 1
+            consecutive_failures += 1
+            recent_results.append(1)
         elif result.data is None:
             hours_empty += 1
+            consecutive_failures = 0
+            recent_results.append(0)
         else:
+            consecutive_failures = 0
+            recent_results.append(0)
             try:
                 ticks = _parse_bi5(result.data, symbol)
             except (lzma.LZMAError, struct.error, ValueError):
@@ -482,7 +522,7 @@ def download_dukascopy_m1(
                 # as failed so a partially downloaded hour is never silently
                 # treated as covered. A bad payload leaves a visible gap.
                 hours_failed += 1
-                current += timedelta(hours=1)
+                current -= timedelta(hours=1)
                 continue
             m1 = _ticks_to_m1(ticks, current)
             if not m1.empty:
@@ -492,6 +532,20 @@ def download_dukascopy_m1(
             else:
                 hours_empty += 1
 
+        # Circuit breaker (Finding 2): evaluated on every attempt so the window
+        # threshold trips as soon as it is crossed, failure or not.
+        if consecutive_failures >= _BREAKER_CONSECUTIVE:
+            blocked = True
+            blocked_reason = f"circuit breaker: {consecutive_failures} consecutive failed hours"
+        elif len(recent_results) >= _BREAKER_WINDOW and (
+            sum(recent_results) / len(recent_results) > _BREAKER_MAX_FAILURE_RATE
+        ):
+            rate_pct = round(100 * sum(recent_results) / len(recent_results))
+            blocked = True
+            blocked_reason = (
+                f"circuit breaker: {rate_pct}% of the last {len(recent_results)} hours failed"
+            )
+
         # Periodic incremental + atomic write so a deadline-cut download
         # keeps everything it had.
         if dest is not None and fetched_since_flush >= _FLUSH_EVERY_HOURS and all_frames:
@@ -500,11 +554,14 @@ def download_dukascopy_m1(
             _write_atomic(dest, merged)
             fetched_since_flush = 0
 
-        current += timedelta(hours=1)
+        if blocked:
+            break
+
+        current -= timedelta(hours=1)
 
         # Pause after each request, not before the first and not after the
         # final hour, and never overshoot the deadline.
-        if current < end and pause_seconds > 0:
+        if current >= start and pause_seconds > 0:
             if deadline is not None:
                 pause = min(pause_seconds, time_left_seconds())
             else:
@@ -522,12 +579,12 @@ def download_dukascopy_m1(
         result_frame.index.name = "time"
 
     # `complete` means we walked the whole [start, end) range -- we didn't stop
-    # early because of the deadline. Failed hours leave visible gaps (tracked in
-    # hours_failed and reported in the summary line) but don't make a full-range
-    # run incomplete: Dukascopy's free tier returns occasional 429/5xx/timeout on
-    # single hours, and requiring zero failures would make the bootstrap never
-    # complete.
-    complete = deadline is None or time_left_seconds() > 0
+    # early because of the deadline or the circuit breaker. Failed hours leave
+    # visible gaps (tracked in hours_failed and reported in the summary line)
+    # but don't make a full-range run incomplete: Dukascopy's free tier returns
+    # occasional 429/5xx/timeout on single hours, and requiring zero failures
+    # would make the bootstrap never complete.
+    complete = (deadline is None or time_left_seconds() > 0) and not blocked
 
     # Write the final resume artifact (or create it) atomically.
     if dest is not None and not result_frame.empty:
@@ -539,6 +596,8 @@ def download_dukascopy_m1(
         hours_empty=hours_empty,
         hours_failed=hours_failed,
         complete=complete,
+        blocked=blocked,
+        blocked_reason=blocked_reason,
     )
 
 

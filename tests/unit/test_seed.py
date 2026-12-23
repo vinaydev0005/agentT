@@ -727,11 +727,15 @@ def test_download_history_partial_stages_and_does_not_raise(tmp_path: Path) -> N
     assert staged is not None
     assert len(staged) == 2
     assert staged["close"].tolist() == pytest.approx([1.1010, 1.1011])
-    # Summary reports Yahoo chunks only — Dukascopy failures are internal prints,
-    # and since the Yahoo chunk succeeded, complete=True.
+    # Honest completeness (Finding 4): Dukascopy returned incomplete (3 failed
+    # hours), so the download is NOT complete even though the Yahoo chunk
+    # succeeded. A partial year was painted green by the old "chunks_ok > 0"
+    # rule; the summary must also state the contiguous span and remaining days.
     assert summary is not None
-    assert summary.complete is True
+    assert summary.complete is False
     assert "wrote 2 15m bars" in str(summary)
+    assert "contiguous" in str(summary)
+    assert "days remaining" in str(summary)
 
     # And the basis file is always persisted (offset 0.0 when Dukascopy unusable).
     basis = json.loads((data_dir / "history" / "EUR_USD_basis.json").read_text())
@@ -1306,3 +1310,197 @@ def test_cli_download_history_complete_exits_zero(monkeypatch: pytest.MonkeyPatc
     )
     rc = _cmd_download_history(args)
     assert rc == 0
+
+
+# ---------------------------------------------------------------------------
+# contiguity + honest coverage reporting (Phase 2, Findings 3/4)
+# ---------------------------------------------------------------------------
+
+
+def test_contiguous_days_runs_through_a_weekend_closure() -> None:
+    """A gap spanning the Friday close and Sunday reopen does not break the run.
+
+    June 2025: the FX week closes Fri 17:00 New York (21:00 UTC) and the feeds
+    publish Sunday bars from ~22:00 UTC, so the missing bars between Fri 20:45
+    and Sun 22:00 are all market-closed per FxCalendar.
+    """
+    from tradingagent.adapters.data.seed import contiguous_days
+
+    stamps = pd.DatetimeIndex(
+        [
+            "2025-06-06 20:15",
+            "2025-06-06 20:30",
+            "2025-06-06 20:45",
+            "2025-06-08 22:00",
+            "2025-06-08 22:15",
+        ],
+        tz="UTC",
+    )
+    frame = pd.DataFrame({"close": [1.0] * len(stamps)}, index=stamps)
+    # Unbroken span Fri 20:15 -> Sun 22:15 = 2 hours across the weekend.
+    assert contiguous_days(frame) == pytest.approx(50 / 24, abs=1e-6)
+
+
+def test_contiguous_days_stops_at_a_midweek_gap() -> None:
+    """A midweek hole breaks the run: only the newest gap-free span counts."""
+    from tradingagent.adapters.data.seed import contiguous_days
+
+    stamps = list(pd.date_range("2025-06-03 00:00", periods=5, freq="15min", tz="UTC"))
+    stamps += list(pd.date_range("2025-06-04 00:00", periods=5, freq="15min", tz="UTC"))
+    frame = pd.DataFrame({"close": [1.0] * len(stamps)}, index=pd.DatetimeIndex(stamps, tz="UTC"))
+    # Newest run: Tue 00:00 -> 01:00 = 1 hour = 1/24 day.
+    assert contiguous_days(frame) == pytest.approx(1 / 24, abs=1e-6)
+
+
+def test_contiguous_days_counts_a_full_unbroken_frame() -> None:
+    from tradingagent.adapters.data.seed import contiguous_days
+
+    stamps = pd.date_range("2025-06-03 00:00", periods=96, freq="15min", tz="UTC")
+    frame = pd.DataFrame({"close": [1.0] * len(stamps)}, index=pd.DatetimeIndex(stamps, tz="UTC"))
+    assert contiguous_days(frame) == pytest.approx(95 / 96, abs=1e-6)
+
+
+def test_contiguous_days_empty_or_single_bar_is_zero() -> None:
+    from tradingagent.adapters.data.seed import contiguous_days
+
+    empty = pd.DataFrame({"close": []}, index=pd.DatetimeIndex([], tz="UTC"))
+    assert contiguous_days(empty) == 0.0
+    single = pd.DataFrame({"close": [1.0]}, index=pd.DatetimeIndex(["2025-06-03 00:00"], tz="UTC"))
+    assert contiguous_days(single) == 0.0
+
+
+def test_download_history_summary_counts_only_the_contiguous_span(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Coverage must be the newest contiguous run, not first-to-latest distance.
+
+    Staging holds Wednesday's hour block plus Monday's hour block: the first-to
+    -last span was 2 days, but only 1 hour is contiguous — the summary must say so.
+    """
+    duk = pd.DataFrame(
+        {
+            "bid_open": [1.0999, 1.0999],
+            "bid_high": [1.1001, 1.1001],
+            "bid_low": [1.0998, 1.0998],
+            "bid_close": [1.1000, 1.1000],
+            "ask_open": [1.1001, 1.1001],
+            "ask_high": [1.1003, 1.1003],
+            "ask_low": [1.1000, 1.1000],
+            "ask_close": [1.1002, 1.1002],
+            "volume": [100.0, 100.0],
+        },
+        index=pd.DatetimeIndex(
+            ["2024-01-01 00:00", "2024-01-03 00:00"],
+            tz="UTC",  # two isolated 15m bins
+        ),
+    )
+
+    def download(sym, s, e, dest=None, max_minutes=None) -> DownloadResult:
+        return DownloadResult(
+            frame=duk, hours_fetched=2, hours_empty=0, hours_failed=0, complete=True
+        )
+
+    yahoo = pd.DataFrame(
+        {
+            "open": [1.1010],
+            "high": [1.1011],
+            "low": [1.1009],
+            "close": [1.1010],
+            "volume": [50.0],
+        },
+        index=pd.DatetimeIndex(["2024-01-03 00:15"], tz="UTC"),
+    )
+
+    def get(url: str, headers) -> tuple[int, str]:
+        stamps = [int(ts.timestamp()) for ts in yahoo.index]
+        quote = {k: [float(v) for v in yahoo[k]] for k in ("open", "high", "low", "close")}
+        quote["volume"] = [float(v) for v in yahoo["volume"]]
+        body = {
+            "chart": {
+                "result": [{"timestamp": stamps, "indicators": {"quote": [quote]}}],
+                "error": None,
+            }
+        }
+        return 200, json.dumps(body)
+
+    summary = download_history(
+        SYMBOL,
+        days=365,
+        now=datetime(2024, 1, 4, tzinfo=UTC),
+        data_dir=tmp_path / "data",
+        get=get,
+        download=download,
+    )
+    text = str(summary)
+    # The first->last span is 2 days; the newest contiguous run is one 15m bin.
+    # Either way it must NOT read as anything close to 365 days covered.
+    assert "contiguous 0.0/365" in text
+    assert "365 days remaining" in text
+    assert summary.complete is True  # Dukascopy walked the full range unblocked
+
+
+def test_download_history_blocked_download_is_reported_and_incomplete(
+    tmp_path: Path,
+) -> None:
+    """A breaker abort reaches the summary line and forces complete=False."""
+    duk = pd.DataFrame(
+        {
+            "bid_open": [1.0999],
+            "bid_high": [1.1001],
+            "bid_low": [1.0998],
+            "bid_close": [1.1000],
+            "ask_open": [1.1001],
+            "ask_high": [1.1003],
+            "ask_low": [1.1000],
+            "ask_close": [1.1002],
+            "volume": [100.0],
+        },
+        index=pd.DatetimeIndex(["2024-01-02 00:00"], tz="UTC"),
+    )
+
+    def download(sym, s, e, dest=None, max_minutes=None) -> DownloadResult:
+        return DownloadResult(
+            frame=duk,
+            hours_fetched=0,
+            hours_empty=0,
+            hours_failed=25,
+            complete=False,
+            blocked=True,
+            blocked_reason="circuit breaker: 25 consecutive failed hours",
+        )
+
+    yahoo = pd.DataFrame(
+        {
+            "open": [1.1010],
+            "high": [1.1011],
+            "low": [1.1009],
+            "close": [1.1010],
+            "volume": [50.0],
+        },
+        index=pd.DatetimeIndex(["2024-01-02 00:15"], tz="UTC"),
+    )
+
+    def get(url: str, headers) -> tuple[int, str]:
+        stamps = [int(ts.timestamp()) for ts in yahoo.index]
+        quote = {k: [float(v) for v in yahoo[k]] for k in ("open", "high", "low", "close")}
+        quote["volume"] = [float(v) for v in yahoo["volume"]]
+        body = {
+            "chart": {
+                "result": [{"timestamp": stamps, "indicators": {"quote": [quote]}}],
+                "error": None,
+            }
+        }
+        return 200, json.dumps(body)
+
+    summary = download_history(
+        SYMBOL,
+        days=365,
+        now=datetime(2024, 1, 3, tzinfo=UTC),
+        data_dir=tmp_path / "data",
+        get=get,
+        download=download,
+    )
+    text = str(summary)
+    assert "BLOCKED" in text
+    assert "25 consecutive" in text
+    assert summary.complete is False
