@@ -206,6 +206,37 @@ def _cmd_seed(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_verify_staging(args: argparse.Namespace) -> int:
+    """Verify staged deep-history files with the real loader, one line per pair.
+
+    Full-pipeline gate (Finding 1): a pair that fails verification is skipped
+    for seeding and listed with its reason. Exits 0 when at least one pair
+    passes; exits 1 when none pass so the workflow fails before seeding or
+    learning instead of crashing with a traceback.
+    """
+    from tradingagent.adapters.data.seed import verify_staging
+    from tradingagent.config.loader import load_config
+
+    config = load_config(Path(args.config_dir))
+    data_dir = Path(args.db).parent
+    checks = verify_staging(list(config.symbols.forex.symbols), data_dir)
+    passed = 0
+    for check in checks:
+        mark = "OK  " if check.ok else "FAIL"
+        print(f"{mark} {check.symbol}: {check.reason} ({check.bars} bars)")
+        if check.ok:
+            passed += 1
+    total = len(checks)
+    print(f"{passed}/{total} pairs have valid staging data.")
+    if passed == 0:
+        print(
+            "VERIFY FAILED - no pair has usable staged history; "
+            "not seeding or learning. Check the download step output above."
+        )
+        return 1
+    return 0
+
+
 def _cmd_download_history(args: argparse.Namespace) -> int:
     """Download deep Dukascopy history (M1 -> 15m staging) and persist the basis offset."""
     from tradingagent.adapters.data.seed import download_history
@@ -473,6 +504,13 @@ def main(argv: list[str] | None = None) -> int:
     learn.add_argument("--skip-ml", action="store_true")
     learn.add_argument("--no-notify", action="store_true", help="print only, no Telegram message")
     learn.set_defaults(func=_cmd_learn)
+
+    verify = sub.add_parser(
+        "verify-staging",
+        help="verify staged deep-history files (one line per pair, exit 1 if none pass)",
+    )
+    add_common(verify)
+    verify.set_defaults(func=_cmd_verify_staging)
 
     status = sub.add_parser("status", help="show the agent's state")
     add_common(status)

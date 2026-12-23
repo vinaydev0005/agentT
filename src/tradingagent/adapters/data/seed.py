@@ -287,6 +287,72 @@ def _load_staging(path: Path) -> pd.DataFrame | None:
         return None
 
 
+@dataclass(frozen=True)
+class StagingCheck:
+    """Outcome of verifying one pair's staged 15m file.
+
+    `ok` is True only when the real loader accepts the file and every OHLC
+    price is finite and positive. A failed pair is skipped by seeding (Finding 1).
+    """
+
+    symbol: str
+    ok: bool
+    reason: str
+    bars: int
+
+
+_OHLC_COLUMNS = ("open", "high", "low", "close")
+
+
+def verify_staging(symbols: list[str], data_dir: Path) -> list[StagingCheck]:
+    """Check every pair's staged 15m file with the REAL loader (`_load_staging`).
+
+    The staging file starts with a `# format_version` header, so a bare
+    `pd.read_csv` misparses it (one column named after the header line — the
+    KeyError the full pipeline crashed on, Finding 1). Loading the way
+    :func:`_load_staging` does rejects the same files the seeder discards, and
+    catches bars pandas would surface as NaN or prices <= 0.
+
+    One `StagingCheck` per symbol, always: a bad pair must never crash the
+    sweep or hide a healthy one.
+    """
+    checks: list[StagingCheck] = []
+    for symbol in symbols:
+        path = _staging_path(Path(data_dir), symbol)
+        if not path.is_file():
+            checks.append(StagingCheck(symbol, False, "no staging file", 0))
+            continue
+        frame = _load_staging(path)
+        if frame is None:
+            checks.append(StagingCheck(symbol, False, "unversioned or unparseable staging file", 0))
+            continue
+        missing = [c for c in _OHLC_COLUMNS if c not in frame.columns]
+        if missing:
+            checks.append(
+                StagingCheck(
+                    symbol, False, f"missing required columns: {', '.join(missing)}", len(frame)
+                )
+            )
+            continue
+        prices = frame[list(_OHLC_COLUMNS)].apply(pd.to_numeric, errors="coerce")
+        nan_bars = int(prices.isna().any(axis=1).sum())
+        if nan_bars:
+            checks.append(
+                StagingCheck(symbol, False, f"{nan_bars} bar(s) with NaN prices", len(frame))
+            )
+            continue
+        bad_bars = int((prices <= 0).any(axis=1).sum())
+        if bad_bars:
+            checks.append(
+                StagingCheck(
+                    symbol, False, f"{bad_bars} bar(s) with non-positive prices", len(frame)
+                )
+            )
+            continue
+        checks.append(StagingCheck(symbol, True, "ok", len(frame)))
+    return checks
+
+
 def _archive_span_days(archive: CandleArchive, symbol: str, timeframe: str) -> int:
     """Days spanned by the archive file, or 0 when missing/empty."""
     frame = archive.load(symbol, timeframe)

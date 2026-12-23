@@ -94,32 +94,13 @@ jobs:
           mkdir -p data/history
           find ./staging-downloads -type f \( -name '*_m1.csv' -o -name '*_15m.csv' -o -name '*_basis.json' \) -exec cp {} data/history/ \;
       - name: Verify staged data integrity before seeding
+        # Uses the production staging loader (seed.py) instead of reading the
+        # CSV inline with pandas — the versioned header made that crash with a
+        # KeyError before seeding ever ran (Finding 1). One line per pair; a bad
+        # pair is skipped and listed. No valid pair at all => exit 1, no seed/learn.
         run: |
-          python - <<'PY'
-          from pathlib import Path
-          import pandas as pd
-          hist = Path("data/history")
-          syms = ["EUR_USD","GBP_USD","USD_JPY","AUD_USD","USD_CAD","USD_CHF",
-                  "NZD_USD","EUR_GBP","EUR_JPY","GBP_JPY","AUD_JPY","EUR_CHF",
-                  "GBP_CHF","AUD_CHF","NZD_JPY","USD_SEK","USD_NOK"]
-          ok = 0
-          for s in syms:
-              f = hist / f"{s}_15m.csv"
-              if not f.is_file():
-                  print(f"{s}: no staging file (skipped by seed, will retry next run)")
-                  continue
-              df = pd.read_csv(f)
-              if df.empty:
-                  print(f"{s}: empty staging file")
-                  continue
-              ohlc = df[["open","high","low","close"]].astype(float)
-              if not ((ohlc > 0).all(axis=1) & ohlc.notna().all(axis=1)).all():
-                  print(f"{s}: non-positive/NaN prices in staging — seed.py will drop them")
-                  continue
-              print(f"{s}: {len(df)} bars staged — OK")
-              ok += 1
-          print(f"\n{ok}/{len(syms)} symbols have valid staging data.")
-          PY
+          python -m tradingagent verify-staging --config-dir config \
+            --db data/agent.db
       - name: Seed the archive for all pairs (min 365 days)
         run: |
           python -m tradingagent seed --config-dir config \

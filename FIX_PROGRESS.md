@@ -1,0 +1,40 @@
+# FIX_PROGRESS — agentT 365-day history + learn-only-from-it
+
+Owner directive: make agentT download correct 365-day forex history and learn only
+from it (no OANDA). Work directly on `main`, one small commit per fix, failing test
+written first, push after every fix. Progress file so a cut-off session can resume.
+
+## Verified findings (root cause, done 2026-12-24)
+
+| # | Finding | Verified at (code) |
+|---|---------|--------------------|
+| 1 | Workflow's inline verifier reads versioned staging with bare `pd.read_csv` → one column named after the `# format_version: 2` header → KeyError; seed/learn never run | `.github/workflows/full-pipeline.yml` verify step vs `_write_staging` seed.py:247 (header written seed.py:257) vs `_load_staging` seed.py:284 (`comment="#"`) |
+| 2 | `_fetch_hour` cost per failed hour: 30s timeout × 6 attempts + 2+4+8+16+32s backoff ≈ 4 min; no circuit breaker, so hours of dead time burn the 310-min budget | `dukascopy_downloader.py` `_fetch_hour` |
+| 3 | Oldest-first walk: `current = start` … `current += 1h`; a deadline cut leaves a block near the START of the year, a gap, then Yahoo's 60-day tail | `dukascopy_downloader.py` `download_dukascopy_m1` loop |
+| 4 | Dishonest metrics: `actual_days_covered = int((last - first).days)` (first→last span, not coverage); summary `wrote {len(yahoo)} 15m bars` counts Yahoo only; `complete = chunks_ok > 0 or duk_complete` true whenever Yahoo answered | `seed.py` download_history tail (~717-744) |
+| 5 | No cache step in `full-pipeline.yml`: staging artifacts + M1 resume files + seeded archive are lost when jobs end | full-pipeline.yml (bootstrap.yml/worker.yml have caches; the daily pipeline does not) |
+| 6 | Invented sample estimate `span_days × 96 × TREND_PULLBACK_SIGNAL_RATE(0.05)` compared against min_samples=300 | `seed.py` ~453-463 (constants at 42-48) |
+| 7 | ML trains on `tune_symbol` (EUR_USD) only: `symbols = [ctx.learning.tune_symbol] if ctx.learning.tune_symbol else all` | `config/learning.yaml`, `learning/jobs.py` `_step_ml` |
+
+Observed pipeline reality: all 17 pairs got Yahoo 60d; Dukascopy half-failing per
+pair (e.g. EUR_USD 191h fetched / 168h empty / 117h failed); staging coverage ~3-4%.
+
+## Phase plan (task list #14-#21)
+
+- Phase 1 (#14) — `verify-staging` CLI replaces the inline workflow check. Status: IN PROGRESS
+- Phase 2 (#15) — downloader fail-fast: 15s timeout/3 retries, 403=blocked, circuit
+  breaker (25 consecutive hour failures or >30% of last 100 → abort `blocked`),
+  newest-first walk + resume, contiguity (longest gap-free run ending at the latest
+  closed bar, closure-aware), honest reporting (remaining_days from the contiguous run).
+- Phase 0 (#16) — `probe-sources.yml` (manual only) + `docs/data-sources.md`.
+- Phase 3 (#17) — implement the deep-history source the probe proves out.
+- Phase 4 (#18) — cache `data/history/` in full-pipeline.yml (staging-format-version
+  key, restore-before, save-always, disjoint from worker `state-v1-` namespace).
+- Phase 5 (#19) — quality gate before seeding (positivity, OHLC ordering, dupes,
+  closures, ≥98% expected bars, failing pairs listed).
+- Phase 6 (#20) — real sample counts via `build_samples` (delete the 0.05 estimate).
+- Phase 7 (#21) — 2 end-to-end workflow_dispatch runs + final report.
+
+## Commit log (this effort)
+
+- (pending Phase 1)
