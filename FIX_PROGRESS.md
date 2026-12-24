@@ -36,7 +36,7 @@ pair (e.g. EUR_USD 191h fetched / 168h empty / 117h failed); staging coverage ~3
 - Phase 5 (#19) — quality gate before seeding (positivity, OHLC ordering, dupes,
   closures, ≥98% expected bars, failing pairs listed). Status: DONE (`_expected_bar_coverage`
   and `_large_price_jumps` wired into `_seed_one` before archive write).
-- Phase 6 (#20) — real sample counts via `build_samples` (delete the 0.05 estimate).
+- Phase 6 (#20) — real sample counts via `build_samples` (delete the 0.05 estimate). Status: DONE (removed `YAHOO_BARS_PER_DAY`/`TREND_PULLBACK_SIGNAL_RATE` and the `96 × 0.05 × span` estimate from `_seed_one`; real counts already come from `len(samples)` in `_step_ml`, jobs.py:318-335).
 - Phase 7 (#21) — 2 end-to-end workflow_dispatch runs + final report.
 
 ## Commit log (this effort)
