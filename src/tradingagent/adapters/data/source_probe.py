@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -44,6 +45,11 @@ HISTDATA_CATALOG_URL = (
 )
 
 TWELVE_DATA_URL = "https://api.twelvedata.com/time_series"
+
+# Twelve Data symbols look like EUR/USD. Validating before interpolating into
+# the URL keeps a crafted symbol (extra query params, a host...) out of the
+# request we build — an SSRF/parameter-injection defense.
+_TWELVE_DATA_SYMBOL_RE = re.compile(r"^[A-Z]{3}/[A-Z]{3}$")
 
 
 @dataclass(frozen=True)
@@ -216,6 +222,8 @@ def probe_twelvedata(
     key = api_key or os.environ.get("TWELVEDATA_API_KEY", "")
     if not key:
         return TwelveDataProbe(True, "skipped", "TWELVEDATA_API_KEY not set")
+    if not _TWELVE_DATA_SYMBOL_RE.fullmatch(symbol):
+        return TwelveDataProbe(False, "error", f"invalid symbol {symbol!r}")
     end = now or datetime.now()
     start = end - timedelta(days=400)
     url = (

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -450,6 +451,11 @@ def _cmd_probe_sources(args: argparse.Namespace) -> int:
     config = load_config(Path(args.config_dir))
     configured = list(config.symbols.forex.symbols)
     symbols = [s for s in PROBE_FX_SYMBOLS if s in configured] or configured[:4]
+    # Every symbol reaches the probe fetchers and is interpolated into request
+    # URLs (Yahoo via fetch_yahoo_window, Dukascopy via _fetch_hour), so accept
+    # only the strict symbol shape used everywhere else and drop anything else.
+    _symbol_ok = re.compile(r"^[A-Z0-9]+_[A-Z0-9]+$").fullmatch
+    symbols = [s for s in symbols if _symbol_ok(s)] or ["EUR_USD"]
     duka_names = [s.replace("_", "") for s in symbols]
 
     duka = probe_dukascopy(duka_names, datetime.now(UTC))
