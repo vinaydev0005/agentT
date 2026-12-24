@@ -32,6 +32,7 @@ pair (e.g. EUR_USD 191h fetched / 168h empty / 117h failed); staging coverage ~3
 - Phase 3 (#17) — implement the deep-history source the probe proves out.
 - Phase 4 (#18) — cache `data/history/` in full-pipeline.yml (staging-format-version
   key, restore-before, save-always, disjoint from worker `state-v1-` namespace).
+  Status: DONE (next commit)
 - Phase 5 (#19) — quality gate before seeding (positivity, OHLC ordering, dupes,
   closures, ≥98% expected bars, failing pairs listed).
 - Phase 6 (#20) — real sample counts via `build_samples` (delete the 0.05 estimate).

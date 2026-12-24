@@ -37,6 +37,21 @@ jobs:
           python-version: "3.12"
       - name: Install deps
         run: pip install -e ".[dev]"
+      - name: Restore deep-history staging cache
+        # Restores this symbol's staged M1 resume artifact (+ 15m/basis files) so the
+        # downloader can resume where the last run stopped instead of re-fetching.
+        # Keyed with staging format version so an older-format cache is never trusted.
+        # state-bootstrap-v1- namespace is disjoint from the worker's state-v1- state
+        # cache and from seed-and-learn's state-bootstrap-v1-staging staging restore.
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/history/${{ matrix.symbol }}_m1.csv
+            data/history/${{ matrix.symbol }}_15m.csv
+            data/history/${{ matrix.symbol }}_basis.json
+          key: state-bootstrap-v1-staging-v2-${{ matrix.symbol }}
+          restore-keys: |
+            state-bootstrap-v1-staging-v2-${{ matrix.symbol }}
       - name: Download deep history for ${{ matrix.symbol }}
         # The symbol comes from the hardcoded allowlist in this matrix — never from
         # user input — so it cannot carry an injected flag. Quoting keeps it as one argv.
@@ -44,6 +59,18 @@ jobs:
           python -m tradingagent download-history --config-dir config \
             --db data/agent.db --symbol "${{ matrix.symbol }}" --days 365 \
             --max-minutes 310
+      - name: Save deep-history staging cache
+        # Save even when the download hit a provider limit and returned partial data:
+        # the resume artifact keeps every fetched bar so the next run downloads ~nothing
+        # on the parts already covered (newest-first walk lands gaps at the oldest end).
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data/history/${{ matrix.symbol }}_m1.csv
+            data/history/${{ matrix.symbol }}_15m.csv
+            data/history/${{ matrix.symbol }}_basis.json
+          key: state-bootstrap-v1-staging-v2-${{ matrix.symbol }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload staging artifacts
         # Upload even when the download hit a provider limit and returned partial
         # data. The M1 resume artifact lets the next run pick up where it stopped;

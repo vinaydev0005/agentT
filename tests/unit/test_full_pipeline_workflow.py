@@ -11,8 +11,11 @@ loads each file the same way the seeder does (`_load_staging`).
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from tests.unit.test_workflows import load
+
+WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 
 SEED_JOB = "seed-and-learn"
 
@@ -64,3 +67,57 @@ def test_matrix_symbols_and_verify_step_come_from_one_source() -> None:
         assert sym, f"hard-coded symbol {sym} in the verify step is not allowed"
     # the inline block used to re-state the matrix; the CLI call must not
     assert "NZD_JPY" not in verify["run"]
+
+
+def _download_steps():
+    _, doc = load("full-pipeline")
+    return doc["jobs"]["download-all"]["steps"]
+
+
+def test_download_restores_staging_cache_before_downloading() -> None:
+    """Each symbol restores its staged resume artifact before fetching, so a
+    run can resume covered hours instead of re-downloading them (Finding 3)."""
+    steps = _download_steps()
+    restores = [s for s in steps if s.get("uses") == "actions/cache/restore@v4"]
+    assert len(restores) == 1
+    assert "${{ matrix.symbol }}" in restores[0]["with"]["key"]
+
+
+def test_downloaded_staging_is_saved_always() -> None:
+    """Partial downloads are preserved so the next run reuses them."""
+    steps = _download_steps()
+    saves = [s for s in steps if s.get("uses") == "actions/cache/save@v4"]
+    assert len(saves) == 1
+    assert saves[0].get("if") == "always()"
+    assert "_basis.json" in saves[0]["with"]["path"]
+
+
+def test_cache_is_keyed_by_staging_format_version() -> None:
+    """Old-format staging caches are never trusted (Finding G)."""
+    _, doc = load("full-pipeline")
+    text = (WORKFLOWS / "full-pipeline.yml").read_text(encoding="utf-8")
+    assert "staging-v2" in text
+
+
+def test_cache_namespace_is_disjoint_from_worker_state_cache() -> None:
+    """full-pipeline must never use the worker's state-v1- cache namespace."""
+    steps = _download_steps()
+    cache_steps = [
+        s for s in steps if s.get("uses") in {"actions/cache/restore@v4", "actions/cache/save@v4"}
+    ]
+    assert cache_steps, "no cache restore/save steps to inspect"
+    for step in cache_steps:
+        with_ = step.get("with") or {}
+        key = str(with_.get("key"))
+        restore_keys = str(with_.get("restore-keys"))
+        assert "state-v1-" not in key, f"worker namespace leaked into {step['uses']} key"
+        assert "state-v1-" not in restore_keys
+    assert any("state-bootstrap-v1-" in str(s.get("with", {}).get("key")) for s in cache_steps)
+
+
+def test_restore_key_matches_save_key_for_resume() -> None:
+    """The restore prefix must be able to match this job's own saved cache."""
+    steps = _download_steps()
+    restores = [s for s in steps if s.get("uses") == "actions/cache/restore@v4"][0]
+    saves = [s for s in steps if s.get("uses") == "actions/cache/save@v4"][0]
+    assert restores["with"]["key"] in saves["with"]["key"]
