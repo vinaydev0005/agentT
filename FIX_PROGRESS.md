@@ -34,7 +34,8 @@ pair (e.g. EUR_USD 191h fetched / 168h empty / 117h failed); staging coverage ~3
   key, restore-before, save-always, disjoint from worker `state-v1-` namespace).
   Status: DONE (next commit)
 - Phase 5 (#19) — quality gate before seeding (positivity, OHLC ordering, dupes,
-  closures, ≥98% expected bars, failing pairs listed).
+  closures, ≥98% expected bars, failing pairs listed). Status: DONE (`_expected_bar_coverage`
+  and `_large_price_jumps` wired into `_seed_one` before archive write).
 - Phase 6 (#20) — real sample counts via `build_samples` (delete the 0.05 estimate).
 - Phase 7 (#21) — 2 end-to-end workflow_dispatch runs + final report.
 
@@ -42,3 +43,5 @@ pair (e.g. EUR_USD 191h fetched / 168h empty / 117h failed); staging coverage ~3
 
 - 38c8ade — fix(pipeline): replace inline staging verifier with verify-staging CLI (Finding 1)
 - 1338067 — fix(downloader): fail fast, stop on circuit breaker, walk newest-first, report honest coverage (Findings 2, 3, 4)
+- c2ffc4b/ad550bc — feat/probe fix(probe): Phase 0 probe-sources workflow + CLI command; Twelve Data header auth
+- 8ae05ae — feat(pipeline): cache deep-history staging between full-pipeline runs (Finding 5)

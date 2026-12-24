@@ -38,7 +38,7 @@ from tradingagent.domain.errors import DataUnavailableError
 from tradingagent.fx.calendar import FxCalendar
 from tradingagent.fx.pips import default_spec, price_to_pips
 from tradingagent.guards.data_validator import validate_candles
-from tradingagent.utils.timeutils import drop_forming_candle, ensure_utc
+from tradingagent.utils.timeutils import drop_forming_candle, ensure_utc, timeframe_to_timedelta
 
 YAHOO_SEED_DAYS = 60
 # Approximate 15m bars per calendar day across trading sessions (used for the
@@ -256,6 +256,62 @@ def contiguous_days(frame: pd.DataFrame | None, calendar: FxCalendar | None = No
         run_start = index[i]
         break
     return float((index[-1] - run_start).total_seconds() / 86400)
+
+
+_PHASE5_MIN_COVERAGE = 0.98  # a staged frame must cover at least 98% of expected bars
+_PRICE_JUMP_MULTIPLE = 5.0  # jumps above 5x the typical bar move are flagged, never deleted
+
+
+def _expected_bar_coverage(
+    frame: pd.DataFrame,
+    timeframe: str,
+    calendar: FxCalendar,
+    threshold: float = _PHASE5_MIN_COVERAGE,
+) -> tuple[bool, int, int]:
+    """Coverage = present bars / expected open-market slots in the span.
+
+    Only calendar-open 15m slots count as expected: weekend/holiday closure
+    slots are never expected bars, so a weekend hole inside the span never
+    hurts coverage ("no closure bars" must not be confused with missing data).
+    """
+    step = timeframe_to_timedelta(timeframe)
+    index = frame.index
+    full = pd.date_range(index[0], index[-1], freq=step, tz="UTC")
+    expected = int(calendar.open_mask(full).sum()) if len(full) else 0
+    actual = len(frame)
+    ok = expected == 0 or actual / expected >= threshold
+    return ok, actual, expected
+
+
+def _large_price_jumps(
+    frame: pd.DataFrame, threshold_multiple: float = _PRICE_JUMP_MULTIPLE
+) -> list[pd.Timestamp]:
+    """Close-to-close moves above `threshold_multiple` x the typical move.
+
+    These are flagged only: the row is KEPT (never deleted). Returns the
+    timestamps at which a jump *lands*. A quick spike-up followed by an
+    immediate reversion-down flags only the landing bar (the recovery is a
+    normal reversion, not a second anomaly).
+    """
+    closes = frame["close"].astype(float)
+    diffs = closes.diff()  # signed: close[t] - close[t-1]
+    typical = float(diffs.abs().median())
+    if typical <= 0:
+        # Flat baseline: an absolute move of more than 0.5% of the price
+        # level already counts as anomalous.
+        typical = float(closes.abs().median()) * 0.005
+    if typical <= 0:
+        return []
+    threshold = threshold_multiple * typical
+    flagged: list[pd.Timestamp] = []
+    prev_large = False
+    for ts in diffs.index[1:]:  # skip NaN at the first bar
+        d = abs(diffs[ts])
+        large = d > threshold
+        if large and not prev_large:
+            flagged.append(ts)
+        prev_large = large
+    return flagged
 
 
 def load_basis(path: Path) -> float | None:
@@ -552,6 +608,36 @@ def _seed_one(
     if corruption:
         print(f"    {symbol}: quality gate rejected seed ({'; '.join(corruption)})")
         return f"{symbol}: skipped (quality gate: {'; '.join(corruption)})"
+
+    # Phase 5 coverage gate: when staging is the primary deep-history source
+    # (archive missing or below min_days), reject it if it covers less than 98%
+    # of calendar-open slots in its own span — honest coverage, Finding 4. The
+    # gate checks the staged frame itself, never the merged frame (a merged
+    # frame joins old archive bars that legitimately span thinly-chosen
+    # windows, and staging+sparse-Yahoo seam gaps would wrongly look like bad
+    # coverage). When the archive already meets min_days, staging is just
+    # supplemental fill-in (archive data is never shrunk), so no gate applies.
+    if short and staged is not None and not staged.empty:
+        coverage_ok, actual, expected = _expected_bar_coverage(staged, "15m", calendar)
+        if not coverage_ok:
+            print(
+                f"    {symbol}: coverage gate rejected seed ({actual} of {expected} "
+                f"expected open bars; need >= {int(_PHASE5_MIN_COVERAGE * 100)}%)"
+            )
+            return (
+                f"{symbol}: skipped (coverage gate: {actual}/{expected} open bars, "
+                f"below {int(_PHASE5_MIN_COVERAGE * 100)}%)"
+            )
+
+    # Price-jump flag >5x the typical bar move: flagged loudly, never deleted.
+    jumps = _large_price_jumps(merged)
+    if jumps:
+        printed = ", ".join(str(ts) for ts in jumps[:10])
+        extra = f" (+{len(jumps) - 10} more)" if len(jumps) > 10 else ""
+        print(
+            f"    {symbol}: {len(jumps)} large price jump(s) flagged (gap>={_PRICE_JUMP_MULTIPLE}x "
+            f"typical move): {printed}{extra}; bars kept, not deleted"
+        )
 
     written = archive.seed(symbol, "15m", merged)
     if written == 0 and archive_exists:
