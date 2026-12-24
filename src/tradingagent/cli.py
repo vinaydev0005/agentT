@@ -458,7 +458,10 @@ def _cmd_probe_sources(args: argparse.Namespace) -> int:
     symbols = [s for s in symbols if _symbol_ok(s)] or ["EUR_USD"]
     duka_names = [s.replace("_", "") for s in symbols]
 
-    duka = probe_dukascopy(duka_names, datetime.now(UTC))
+    # Bound the Dukascopy sweep so Phase 0 completes inside the workflow's
+    # 30-minute timeout (install + other probes + artifact upload need margin).
+    # Each failed hour can burn ~70s, so an unbounded sweep easily overruns.
+    duka = probe_dukascopy(duka_names, datetime.now(UTC), max_seconds=1200)
     histdata = probe_histdata()
     twelvedata = probe_twelvedata(api_key=os.environ.get("TWELVEDATA_API_KEY", ""))
     yahoo = probe_yahoo(symbol=symbols[0] if symbols else "EUR_USD")
