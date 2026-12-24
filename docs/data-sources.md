@@ -18,14 +18,14 @@ The decision rule (owner's criterion): **Dukascopy is chosen for deep history wh
 at least 95% of the open probed hours return ticks**; otherwise the next
 candidate with proven open-hour coverage is chosen and wired in Phase 3.
 
-## Probe result (2026-12-24, run 2b53c95f — to be filled from the observed run)
+## Probe result (2026-12-25, run 51643378379)
 
 | Source | Probe | Result | Fit for 365-day deep history |
 |---|---|---|---|
-| Yahoo `chart` | trailing 60d window + a deep period1/period2 window | see probe-sources.txt | only trailing ~60 days: deep windows are refused |
-| Dukascopy `.bi5` | 60 h x 4 symbols = 240 h | see probe-sources.txt | chosen when >= 95% of open hours return ticks |
-| HistData ASCII | catalog page reachability + monthly link evidence | see probe-sources.txt | monthly granularity; token-gated download flow would be Phase 3 work |
-| Twelve Data 15min | deep 400-day window with the configured key | see probe-sources.txt | skipped when `TWELVEDATA_API_KEY` is not set |
+| Yahoo `chart` | trailing 60d window + a deep period1/period2 window | trailing 60d: 0 bars (FAILED); deep 310d: refused | no — only trailing ~60 days were ever expected |
+| Dukascopy `.bi5` | 60 h x 4 symbols | EURUSD 7/36 (19.4%), USDJPY 17/36 (47.2%), NZDJPY 0/4 (0.0%), USDSEK 0/0 (0.0%); best 47.2% open-hour success | no — 47.2% < 95% threshold required to choose Dukascopy |
+| HistData ASCII | catalog page reachability + monthly link evidence | unreachable (HTTP 404) | no — catalog not reachable from this network |
+| Twelve Data 15min | deep 400-day window with the configured key | request failed (InvalidURL) | no — key/endpoint not usable from this network |
 
 (The populated table is committed under `docs/` right after the workflow run whose
 artifact it quotes; numbers come from `data/probe-sources.txt` of that run only.)
@@ -43,5 +43,9 @@ artifact it quotes; numbers come from `data/probe-sources.txt` of that run only.
 
 ## Verdict
 
-To be completed with the first observed probe run (Phase 0 exit criterion), then
-carried into Phase 3 implementation and the final report.
+No candidate source met the Phase 3 criterion (Dukascopy needed >= 95% open-hour
+success; best observed was 47.2% on USDJPY). HistData's catalog is unreachable
+and Twelve Data errored, so no deep-history source is proven from this network.
+Phase 3 is gated: implement the deep-history source only when a probe shows a
+source at >= 95% open-hour success. Until then the pipeline learns only from the
+trailing Yahoo 60-day window it already holds (no OANDA).

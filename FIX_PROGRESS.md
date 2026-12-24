@@ -28,7 +28,7 @@ pair (e.g. EUR_USD 191h fetched / 168h empty / 117h failed); staging coverage ~3
   closed bar, closure-aware via FxCalendar), honest reporting (remaining_days from
   the contiguous run; `complete = duk_complete and not blocked`). Status: DONE (1338067)
 - Phase 0 (#16) — `probe-sources.yml` (manual only) + `docs/data-sources.md`.
-  Status: code committed, first probe run pending (dispatch after push).
+  Status: DONE. Probe run 51643378379 observed: Dukascopy best 47.2% (USDJPY), below 95% threshold — Dukascopy NOT chosen; HistData unreachable (HTTP 404); Twelve Data errored (InvalidURL); Yahoo trailing 60d FAILED. No source meets the Phase 3 criterion, so docs table records "none proven" and Phase 3 is gated.
 - Phase 3 (#17) — implement the deep-history source the probe proves out.
 - Phase 4 (#18) — cache `data/history/` in full-pipeline.yml (staging-format-version
   key, restore-before, save-always, disjoint from worker `state-v1-` namespace).
