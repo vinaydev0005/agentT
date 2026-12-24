@@ -186,7 +186,9 @@ def test_twelvedata_probe_is_skipped_without_a_key() -> None:
 
 def test_twelvedata_probe_records_the_answer() -> None:
     def get(url, headers):
-        assert "timetrade" not in url
+        # key in the Authorization header, never in the URL (same as the provider)
+        assert "api_key=" not in url and "apikey" not in url
+        assert headers["Authorization"] == "apikey k"
         return 200, json.dumps({"status": "ok", "values": [{"x": i} for i in range(10)]})
 
     result = probe_twelvedata(get=get, api_key="k", now=PROBE_NOW)

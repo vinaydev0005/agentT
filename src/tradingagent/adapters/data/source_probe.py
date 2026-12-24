@@ -221,11 +221,16 @@ def probe_twelvedata(
     url = (
         f"{TWELVE_DATA_URL}?symbol={symbol}&interval=15min&outputsize=10"
         f"&start_date={start.strftime('%Y-%m-%d %H:%M')}&end_date={end.strftime('%Y-%m-%d %H:%M')}"
-        f"&timezone=UTC&apikey={key}"
+        f"&timezone=UTC"
     )
+    # Same convention as twelvedata_provider: the key goes in the Authorization
+    # header, never in the URL, so no error detail can ever echo it.
+    headers = {"Authorization": f"apikey {key}", "Accept": "application/json"}
     try:
-        status, body = get(url, {})
+        status, body = get(url, headers)
     except Exception as exc:
+        # type name only: never the exception args, they could quote the URL
+        return TwelveDataProbe(False, "error", f"request failed: {type(exc).__name__}")
         return TwelveDataProbe(False, "error", f"request failed: {type(exc).__name__}")
     if status == 200 and body.lstrip().startswith("{"):
         try:
