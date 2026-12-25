@@ -218,11 +218,38 @@ def test_ml_candidate_that_fails_is_registered_but_not_used(tmp_path: Path) -> N
     assert ctx.overrides.model() is None and "REJECTED" in lines(report)
 
 
-def test_ml_waits_for_enough_data(tmp_path: Path) -> None:
+def test_ml_pools_samples_across_all_forex_symbols(tmp_path: Path) -> None:
+    """ML must pool training samples across ALL forex symbols, not just tune_symbol,
+    so a single thin archive can no longer starve ML of the >=300-sample gate."""
+    calls: list[str] = []
+
+    def loader(sym: str, name: str) -> list:
+        calls.append(sym)
+        return samples_from(1.5, n=80)
+
     ctx = make_ctx(
         tmp_path,
         learning=LearningConfig(tune_symbol="EUR_USD"),
-        samples_loader=lambda sym, name: samples_from(1.5, n=80),
+        samples_loader=loader,
+    )
+    report = run_learning_cycle(ctx, skip_tuning=True)
+    text = lines(report)
+    # every forex symbol got sampled (pooling), not only EUR_USD
+    assert set(calls) == set(ctx.config.symbols.forex.symbols)
+    # pooled count = 80 * 17 = 1360 >= 300 -> training ran, not "enough_samples"
+    assert "enough_samples" not in text
+    assert ctx.registry.versions("meta_trend_pullback") == ["v1"]
+
+
+def test_ml_waits_for_enough_data(tmp_path: Path) -> None:
+    """With tune_symbol set but pooling every symbol, too few total samples still gates out."""
+    def loader(sym: str, name: str) -> list:
+        return samples_from(1.5, n=10)  # 10 x 17 = 170 < 300 pooled samples
+
+    ctx = make_ctx(
+        tmp_path,
+        learning=LearningConfig(tune_symbol="EUR_USD"),
+        samples_loader=loader,
     )
     assert "enough_samples" in lines(run_learning_cycle(ctx, skip_tuning=True))
     assert ctx.registry.versions("meta_trend_pullback") == []

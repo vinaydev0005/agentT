@@ -136,3 +136,109 @@ def test_midweek_hole_still_reported_with_calendar() -> None:
     )
     problems = validate_candles(df, "15m", calendar=calendar)
     assert len(problems) == 1 and "unexplained" in problems[0]
+
+
+def test_price_jump_is_rejected_by_quality_gate() -> None:
+    """Extreme close-to-close price jumps (>5x typical move) must fail validation.
+
+    Corrupted payloads (e.g. a 15m EUR_USD bar printing at 36071 instead of ~1.1)
+    pass positivity/OHLC checks but poison the backtest and starve ML of samples.
+    The quality gate must reject them before they reach the archive.
+    """
+    index = pd.date_range("2024-01-02 10:00", periods=20, freq="15min", tz="UTC")
+    closes = [1.1] * 20
+    closes[10] = 360.71  # ~327x typical move: data corruption, not a real quote
+    df = pd.DataFrame(
+        {
+            "open": closes,
+            "high": [c + 0.001 for c in closes],
+            "low": [c - 0.001 for c in closes],
+            "close": closes,
+        },
+        index=index,
+    )
+    problems = validate_candles(df, "15m", max_price_jump_multiple=5.0)
+    assert any("jump" in p.lower() for p in problems), f"expected a price-jump problem, got: {problems}"
+
+
+def test_legitimate_small_move_passes_jump_gate() -> None:
+    """A normal EUR_USD 15m move (~2 pips, well under 5x typical) passes validation."""
+    index = pd.date_range("2024-01-02 10:00", periods=20, freq="15min", tz="UTC")
+    closes = [1.1] * 10 + [1.1002] * 10  # 2 pip step, normal forex move
+    df = pd.DataFrame(
+        {
+            "open": closes,
+            "high": [c + 0.001 for c in closes],
+            "low": [c - 0.001 for c in closes],
+            "close": closes,
+        },
+        index=index,
+    )
+    problems = validate_candles(df, "15m", max_price_jump_multiple=5.0)
+    assert problems == [], f"expected no problems, got: {problems}"
+
+
+def test_jump_gate_optional_by_default() -> None:
+    """Without max_price_jump_multiple, price jumps are not flagged (backward compatible)."""
+    index = pd.date_range("2024-01-02 10:00", periods=20, freq="15min", tz="UTC")
+    closes = [1.1] * 20
+    closes[10] = 360.71
+    df = pd.DataFrame(
+        {
+            "open": closes,
+            "high": [c + 0.001 for c in closes],
+            "low": [c - 0.001 for c in closes],
+            "close": closes,
+        },
+        index=index,
+    )
+    problems = validate_candles(df, "15m")
+    assert not any("jump" in p.lower() for p in problems)
+
+
+def test_drop_price_jumps_removes_corrupt_bars_only() -> None:
+    """drop_price_jumps removes only the bars whose close-to-close move is anomalous.
+
+    The frame on disk is left untouched; only the returned copy changes.
+    With enough normal bars, the median typical move stays small and the spike
+    is removed.
+    """
+    from tradingagent.guards.data_validator import drop_price_jumps
+
+    index = pd.date_range("2024-01-02 10:00", periods=100, freq="15min", tz="UTC")
+    closes = [1.1] * 100
+    closes[50] = 360.71  # single extreme spike
+    df = pd.DataFrame(
+        {
+            "open": closes,
+            "high": [c + 0.001 for c in closes],
+            "low": [c - 0.001 for c in closes],
+            "close": closes,
+        },
+        index=index,
+    )
+    cleaned = drop_price_jumps(df, multiple=5.0)
+    assert len(cleaned) == 99  # the corrupt bar at index[50] removed
+    assert index[50] not in cleaned.index
+    assert index[0] in cleaned.index and index[99] in cleaned.index
+    # the input frame itself is unchanged
+    assert df.loc[index[50], "close"] == 360.71
+
+
+def test_drop_price_jumps_leaves_clean_frame_alone() -> None:
+    """A normal frame passes through drop_price_jumps unchanged."""
+    from tradingagent.guards.data_validator import drop_price_jumps
+
+    index = pd.date_range("2024-01-02 10:00", periods=50, freq="15min", tz="UTC")
+    closes = [1.1 + i * 0.0001 for i in range(50)]
+    df = pd.DataFrame(
+        {
+            "open": closes,
+            "high": [c + 0.001 for c in closes],
+            "low": [c - 0.001 for c in closes],
+            "close": closes,
+        },
+        index=index,
+    )
+    cleaned = drop_price_jumps(df)
+    assert len(cleaned) == 50

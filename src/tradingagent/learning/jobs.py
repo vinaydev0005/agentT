@@ -30,6 +30,7 @@ from tradingagent.learning.analytics import analyze, apply_recommendations, buil
 from tradingagent.learning.config import LearningConfig
 from tradingagent.learning.dataset import Sample, build_samples
 from tradingagent.learning.evaluator import BacktestEvaluator
+from tradingagent.guards.data_validator import drop_price_jumps, validate_candles
 from tradingagent.learning.model_review import check_health, review_shadow
 from tradingagent.learning.overrides import OverrideStore
 from tradingagent.learning.proposals import PENDING, ProposalStore
@@ -94,7 +95,7 @@ def load_frames(ctx: LearningContext, symbol: str, entry_tf: str, htf: str | Non
     if ctx.frames_loader is not None:
         return ctx.frames_loader(symbol, entry_tf, htf)
     if ctx.archive is not None:
-        entry = ctx.archive.load(symbol, entry_tf)
+        entry = drop_price_jumps(ctx.archive.load(symbol, entry_tf))
         span = (entry.index[-1] - entry.index[0]).days if len(entry) > 1 else 0
         if span >= ctx.learning.min_archive_days:
             from tradingagent.adapters.data.history import add_synthetic_spread
@@ -109,7 +110,7 @@ def load_frames(ctx: LearningContext, symbol: str, entry_tf: str, htf: str | Non
             frames: Frames = {(symbol, entry_tf): entry}
             if htf is None:
                 return frames
-            higher = ctx.archive.load(symbol, htf)
+            higher = drop_price_jumps(ctx.archive.load(symbol, htf))
             if len(higher):
                 if "bid_close" not in higher.columns:
                     higher = add_synthetic_spread(higher, spec, ctx.learning.spread_pips)
@@ -290,9 +291,7 @@ def _step_ml(ctx: LearningContext, report: LearningReport) -> None:
     name = ml.strategy or next(iter(enabled), None)
     if name is None or name not in enabled:
         return
-    symbols = (
-        [ctx.learning.tune_symbol] if ctx.learning.tune_symbol else ctx.config.symbols.forex.symbols
-    )
+    symbols = ctx.config.symbols.forex.symbols
     samples: list[Sample] = []
     entry_tf = _entry_tf(ctx)
     for symbol in symbols:

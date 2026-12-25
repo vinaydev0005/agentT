@@ -596,8 +596,10 @@ def _seed_one(
     # Quality gate: corrupt bars must never reach the archive. Gap/coverage
     # problems are reported but do not block seeding of otherwise-valid bars
     # (weekends/holidays legitimately create gaps in real FX history).
+    # Close-to-close price jumps above 5x the typical move are corruption,
+    # not real quotes — reject before they reach the archive and starve ML.
     calendar = FxCalendar()
-    problems = validate_candles(merged, "15m", calendar=calendar)
+    problems = validate_candles(merged, "15m", calendar=calendar, max_price_jump_multiple=5.0)
     corruption = [p for p in problems if "gap" not in p.lower()]
     if corruption:
         print(f"    {symbol}: quality gate rejected seed ({'; '.join(corruption)})")
