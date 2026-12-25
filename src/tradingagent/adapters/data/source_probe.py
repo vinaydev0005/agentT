@@ -148,9 +148,16 @@ def probe_dukascopy(
     failed; bytes that will not decompress count as corrupt.
     """
     cal = calendar if calendar is not None else FxCalendar()
-    started = clock()
     results: list[DukascopyProbe] = []
+    # Each symbol gets an equal slice of the global budget so an unhealthy feed
+    # on one symbol (EURUSD burning retries) never starves the tail symbols
+    # (NZDJPY / USDSEK saw 4 and 0 attempts respectively in a past run). With
+    # max_seconds bounding the whole probe, each symbol may spend up to
+    # max_seconds / len(symbols) and total wall-clock never exceeds max_seconds.
+    symbol_budget = max_seconds / len(symbols) if (max_seconds is not None and symbols) else None
+    probe_deadline = clock() + max_seconds if max_seconds is not None else None
     for symbol in symbols:
+        started = clock()
         fetched = empty = closed = failed = corrupt = 0
         sizes: list[int] = []
         for dt in sample_hours(now):
@@ -160,8 +167,10 @@ def probe_dukascopy(
             if not cal.is_market_open(dt):
                 closed += 1
                 continue
-            if max_seconds is not None and clock() - started >= max_seconds:
-                break
+            if probe_deadline is not None and clock() >= probe_deadline:
+                break  # global budget exhausted: stop before another symbol
+            if symbol_budget is not None and clock() - started >= symbol_budget:
+                break  # this symbol's fair slice is up
             result = fetch(symbol, dt)
             data = getattr(result, "data", None)
             if getattr(result, "failed", False):

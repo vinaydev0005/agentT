@@ -136,6 +136,37 @@ def test_dukascopy_probe_every_symbol_is_probed_with_the_same_plan() -> None:
     assert set(symbols_seen) == {"EURUSD", "USDJPY"}
 
 
+def test_dukascopy_probe_budget_is_not_shared_across_symbols() -> None:
+    """Each symbol must get its own fair slice of the global budget.
+
+    Before the fix, ``started`` was taken once at function entry, so EURUSD's
+    retries consumed the whole budget and tail symbols (NZDJPY / USDSEK) were
+    starved to 0 attempts. Each symbol now gets ``max_seconds / len(symbols)``
+    and total wall-clock never exceeds ``max_seconds`` (global deadline).
+    """
+    payload = _real_bi5()
+    attempts: dict[str, int] = {}
+    clock = {"t": 0.0}
+
+    def fetch(symbol: str, dt: datetime) -> HourResult:
+        attempts[symbol] = attempts.get(symbol, 0) + 1
+        return HourResult(data=payload, failed=False)
+
+    def clock_fn() -> float:
+        # ~1s per clock read: negligible per-call overhead, so the per-symbol
+        # slice (not clock-call overhead) is what bounds each symbol.
+        clock["t"] += 1.0
+        return clock["t"]
+
+    results = _duka(["EURUSD", "USDJPY"], fetch, clock=clock_fn, pause_seconds=0.0, max_seconds=30.0)
+
+    # max_seconds=30 split evenly -> 15s slice per symbol. Each symbol must
+    # land at least one fetch before its slice ends.
+    assert attempts.get("EURUSD", 0) > 0
+    assert attempts.get("USDJPY", 0) > 0, "USDJPY starved: budget shared across symbols"
+    assert [r.symbol for r in results] == ["EURUSD", "USDJPY"]
+
+
 def test_dukascopy_probe_respects_a_deadline() -> None:
     """A probe must not grind on forever when the feed hangs; it reports early."""
     payload = _real_bi5()
