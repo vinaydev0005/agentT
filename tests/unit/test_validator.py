@@ -158,7 +158,7 @@ def test_price_jump_is_rejected_by_quality_gate() -> None:
         index=index,
     )
     problems = validate_candles(df, "15m", max_price_jump_multiple=5.0)
-    assert any("jump" in p.lower() for p in problems), f"expected a price-jump problem, got: {problems}"
+    assert any("jump" in p.lower() for p in problems), problems
 
 
 def test_legitimate_small_move_passes_jump_gate() -> None:

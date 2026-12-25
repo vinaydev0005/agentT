@@ -62,22 +62,21 @@ def validate_candles(
     ):
         problems.append("negative spread (ask < bid)")
 
-    if len(index) > 1:
-        if max_price_jump_multiple is not None:
-            diffs = pd.Series(close).diff().abs()
-            typical = float(diffs.median())
-            if typical <= 0:
-                # Flat baseline: an absolute move larger than 0.5% of the price level
-                # already counts as anomalous (same convention as _large_price_jumps).
-                typical = float(pd.Series(close).abs().median()) * 0.005
-            if typical > 0:
-                threshold = max_price_jump_multiple * typical
-                bad = int((diffs > threshold).sum())
-                if bad:
-                    problems.append(
-                        f"{bad} bar(s) with close-to-close price jump > {max_price_jump_multiple:g}x "
-                        f"typical move"
-                    )
+    if len(index) > 1 and max_price_jump_multiple is not None:
+        diffs = pd.Series(close).diff().abs()
+        typical = float(diffs.median())
+        if typical <= 0:
+            # Flat baseline: an absolute move larger than 0.5% of the price level
+            # already counts as anomalous (same convention as _large_price_jumps).
+            typical = float(pd.Series(close).abs().median()) * 0.005
+        if typical > 0:
+            threshold = max_price_jump_multiple * typical
+            bad = int((diffs > threshold).sum())
+            if bad:
+                problems.append(
+                    f"{bad} bar(s) with close-to-close price jump "
+                    f"> {max_price_jump_multiple:g}x typical move"
+                )
 
     if len(index) > 1 and (max_gap_bars is not None or calendar is not None):
         step = timeframe_to_timedelta(timeframe).total_seconds()

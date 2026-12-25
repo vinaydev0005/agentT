@@ -158,7 +158,9 @@ def test_dukascopy_probe_budget_is_not_shared_across_symbols() -> None:
         clock["t"] += 1.0
         return clock["t"]
 
-    results = _duka(["EURUSD", "USDJPY"], fetch, clock=clock_fn, pause_seconds=0.0, max_seconds=30.0)
+    results = _duka(
+        ["EURUSD", "USDJPY"], fetch, clock=clock_fn, pause_seconds=0.0, max_seconds=30.0
+    )
 
     # max_seconds=30 split evenly -> 15s slice per symbol. Each symbol must
     # land at least one fetch before its slice ends.

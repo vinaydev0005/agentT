@@ -26,11 +26,11 @@ from tradingagent.adapters.storage.candle_archive import CandleArchive
 from tradingagent.backtest.engine import prepare_frames
 from tradingagent.config.schemas import AppConfig
 from tradingagent.fx.calendar import FxCalendar
+from tradingagent.guards.data_validator import drop_price_jumps
 from tradingagent.learning.analytics import analyze, apply_recommendations, build_records
 from tradingagent.learning.config import LearningConfig
 from tradingagent.learning.dataset import Sample, build_samples
 from tradingagent.learning.evaluator import BacktestEvaluator
-from tradingagent.guards.data_validator import drop_price_jumps, validate_candles
 from tradingagent.learning.model_review import check_health, review_shadow
 from tradingagent.learning.overrides import OverrideStore
 from tradingagent.learning.proposals import PENDING, ProposalStore

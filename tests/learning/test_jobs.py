@@ -243,6 +243,7 @@ def test_ml_pools_samples_across_all_forex_symbols(tmp_path: Path) -> None:
 
 def test_ml_waits_for_enough_data(tmp_path: Path) -> None:
     """With tune_symbol set but pooling every symbol, too few total samples still gates out."""
+
     def loader(sym: str, name: str) -> list:
         return samples_from(1.5, n=10)  # 10 x 17 = 170 < 300 pooled samples
 
