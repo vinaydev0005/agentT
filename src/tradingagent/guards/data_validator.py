@@ -63,7 +63,7 @@ def validate_candles(
         problems.append("negative spread (ask < bid)")
 
     if len(index) > 1 and max_price_jump_multiple is not None:
-        close_series = pd.Series(close, dtype=float)
+        close_series = candles["close"].astype(float)
         diffs = close_series.diff().abs()
         typical = float(diffs.median())
         if typical <= 0:
