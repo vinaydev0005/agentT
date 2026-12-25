@@ -63,12 +63,13 @@ def validate_candles(
         problems.append("negative spread (ask < bid)")
 
     if len(index) > 1 and max_price_jump_multiple is not None:
-        diffs = pd.Series(close).diff().abs()
+        close_series = pd.Series(close, dtype=float)
+        diffs = close_series.diff().abs()
         typical = float(diffs.median())
         if typical <= 0:
             # Flat baseline: an absolute move larger than 0.5% of the price level
             # already counts as anomalous (same convention as _large_price_jumps).
-            typical = float(pd.Series(close).abs().median()) * 0.005
+            typical = float(close_series.abs().median()) * 0.005
         if typical > 0:
             threshold = max_price_jump_multiple * typical
             bad = int((diffs > threshold).sum())
