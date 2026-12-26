@@ -119,7 +119,11 @@ def drop_price_jumps(frame: pd.DataFrame, multiple: float = 5.0) -> pd.DataFrame
     """
     if len(frame) < 3:
         return frame.copy()
-    close = frame["close"].astype(float)
+    # Archive frames arrive either normalized (a "close" column) or raw
+    # bid/ask ("bid_close"). Read whichever close column is present so the
+    # read-time cleaner works regardless of how the frame was stored.
+    close_col = "close" if "close" in frame.columns else "bid_close"
+    close = frame[close_col].astype(float)
     level = float(close.median())
     if level <= 0:
         return frame.copy()

@@ -242,3 +242,33 @@ def test_drop_price_jumps_leaves_clean_frame_alone() -> None:
     )
     cleaned = drop_price_jumps(df)
     assert len(cleaned) == 50
+
+
+def test_drop_price_jumps_handles_bid_ask_frame() -> None:
+    """Archive frames may arrive raw bid/ask (bid_close) instead of a
+    normalized close column; drop_price_jumps must still clean them."""
+    from tradingagent.guards.data_validator import drop_price_jumps
+
+    index = pd.date_range("2024-01-02 10:00", periods=100, freq="15min", tz="UTC")
+    closes = [1.1] * 100
+    closes[50] = 360.71  # single extreme spike
+    df = pd.DataFrame(
+        {
+            "bid_open": closes,
+            "bid_high": [c + 0.001 for c in closes],
+            "bid_low": [c - 0.001 for c in closes],
+            "bid_close": closes,
+            "ask_open": [c + 0.0001 for c in closes],
+            "ask_high": [c + 0.0011 for c in closes],
+            "ask_low": [c - 0.001 for c in closes],
+            "ask_close": [c + 0.0001 for c in closes],
+            "volume": [1000] * 100,
+        },
+        index=index,
+    )
+    cleaned = drop_price_jumps(df, multiple=5.0)
+    assert len(cleaned) == 99  # the corrupt bar at index[50] removed
+    assert index[50] not in cleaned.index
+    assert index[0] in cleaned.index and index[99] in cleaned.index
+    # bid-side column name preserved
+    assert "bid_close" in cleaned.columns
