@@ -262,11 +262,14 @@ def _cmd_download_history(args: argparse.Namespace) -> int:
         print(f"Error: {exc}")
         return 2
     print(result)
-    # A partial download (failed hours or deadline cut short) must be visible
-    # as a failure in the Actions UI: print the INCOMPLETE line and exit
-    # non-zero so the step is flagged. A complete download exits 0.
-    if not result.complete:
-        print("INCOMPLETE - re-run the bootstrap to continue from where it stopped")
+    # Deep history is best-effort: Dukascopy is never a blocker (see
+    # seed.py download_history). A staging file is always written when Yahoo
+    # returns data, so the downstream seeder never sees "no staging file".
+    # Fail the job only when nothing was staged at all (a true total failure);
+    # otherwise keep the BLOCKED/incomplete line visible for operators and
+    # let the resume artifact / next run continue from where it stopped.
+    if not result.complete and not result.staging_written:
+        print("INCOMPLETE - no data staged; re-run the bootstrap to continue from where it stopped")
         return 1
     return 0
 

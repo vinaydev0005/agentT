@@ -1219,7 +1219,9 @@ def test_cli_download_history_incomplete_exits_nonzero_and_prints_incomplete(
     rc = _cmd_download_history(args)
     out = capsys.readouterr().out
     assert rc == 1
-    assert "INCOMPLETE - re-run the bootstrap to continue from where it stopped" in out
+    assert (
+        "INCOMPLETE - no data staged; re-run the bootstrap to continue from where it stopped" in out
+    )
     assert seen["max_minutes"] == 300.0
 
 
@@ -1251,6 +1253,53 @@ def test_cli_download_history_complete_exits_zero(monkeypatch: pytest.MonkeyPatc
     )
     rc = _cmd_download_history(args)
     assert rc == 0
+
+
+def test_cli_download_history_incomplete_but_staged_exits_zero(
+    monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """A partial download that still staged Yahoo/ Dukascopy bars must NOT fail the job.
+
+    Regression: every symbol exited 1 when Dukascopy tripped the circuit breaker even
+    though Yahoo wrote a usable staging file — deep history is best-effort and never a
+    blocker. Only a total failure (nothing staged at all) should be non-zero.
+    """
+    import argparse
+
+    from tradingagent.cli import _cmd_download_history
+
+    def fake_download_history(
+        symbol, days, now, data_dir, get=None, symbol_map=None, max_minutes=None
+    ):
+        return DownloadSummary(
+            summary=(
+                "EUR_USD: wrote 5521 15m bars (2026-10-05 -> 2026-12-25) to EUR_USD_15m.csv; "
+                "coverage 0.3% (365 days remaining) BLOCKED (circuit breaker: 25 consecutive "
+                "failed hours) Dukascopy basis offset ...; 1/1 Yahoo chunk(s) ok"
+            ),
+            complete=False,
+            staging_written=True,
+        )
+
+    monkeypatch.setattr("tradingagent.adapters.data.seed.download_history", fake_download_history)
+    monkeypatch.setattr(
+        "tradingagent.config.loader.load_config",
+        lambda config_dir: SimpleNamespace(
+            symbols=SimpleNamespace(forex=SimpleNamespace(symbol_map={}))
+        ),
+    )
+
+    args = argparse.Namespace(
+        symbol="EUR_USD",
+        days=365,
+        config_dir="config",
+        db="data/agent.db",
+        max_minutes=310.0,
+    )
+    rc = _cmd_download_history(args)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "INCOMPLETE" not in out
 
 
 # ---------------------------------------------------------------------------

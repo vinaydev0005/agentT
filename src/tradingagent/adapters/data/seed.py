@@ -75,12 +75,16 @@ class DownloadSummary:
 
     `summary` is the human-readable line printed to the user / Actions log. `complete`
     is the *structural* completeness flag: ``False`` when any hour failed or the
-    deadline cut the run short, meaning a re-run is needed. ``__str__`` returns the
-    summary so the result drops in wherever a string was previously printed.
+    deadline cut the run short, meaning a re-run is needed. `staging_written` is
+    ``True`` when any staging file was written for the symbol (Yahoo tail and/or
+    Dukascopy bars), even though deep history is incomplete; the CLI treats a run
+    that staged something as progress rather than a total failure. ``__str__``
+    returns the summary so the result drops in wherever a string was previously printed.
     """
 
     summary: str
     complete: bool
+    staging_written: bool = False
 
     def __str__(self) -> str:
         return self.summary
@@ -948,4 +952,4 @@ def download_history(
         f"{chunks_ok}/{total_chunks} Yahoo chunk(s) ok"
         f" progress: {progress_path.name}"
     )
-    return DownloadSummary(summary=summary, complete=complete)
+    return DownloadSummary(summary=summary, complete=complete, staging_written=True)
