@@ -288,34 +288,35 @@ def _step_ml(ctx: LearningContext, report: LearningReport) -> None:
     if not ml.enabled:
         return
     enabled = _enabled_strategies(ctx)
-    name = ml.strategy or next(iter(enabled), None)
-    if name is None or name not in enabled:
+    if not enabled:
         return
     symbols = ctx.config.symbols.forex.symbols
+    primary = ml.strategy or next(iter(enabled))
     samples: list[Sample] = []
     entry_tf = _entry_tf(ctx)
-    for symbol in symbols:
-        if ctx.samples_loader is not None:
-            samples += ctx.samples_loader(symbol, name)
-            continue
+    for name in enabled:
         cfg = enabled[name]
         strategy = create_strategy(
             name, version=cfg.version, sessions=cfg.sessions, **_params(ctx, name)
         )
         htf = getattr(strategy, "higher_timeframe", None)
-        frames = load_frames(ctx, symbol, entry_tf, htf)
-        if frames is None:
-            continue
-        samples += build_samples(
-            frames,
-            symbol,
-            entry_tf,
-            htf,
-            strategy,
-            RiskChain([MinRiskReward(ctx.config.risk.min_risk_reward)]),
-        )
+        for symbol in symbols:
+            if ctx.samples_loader is not None:
+                samples += ctx.samples_loader(symbol, name)
+                continue
+            frames = load_frames(ctx, symbol, entry_tf, htf)
+            if frames is None:
+                continue
+            samples += build_samples(
+                frames,
+                symbol,
+                entry_tf,
+                htf,
+                strategy,
+                RiskChain([MinRiskReward(ctx.config.risk.min_risk_reward)]),
+            )
     if not samples:
-        report.lines.append(f"ML filter for {name}: no training data yet.")
+        report.lines.append(f"ML filter: no training data yet across {len(enabled)} strategy(ies).")
         return
     result = train_candidate(
         samples,
@@ -331,16 +332,16 @@ def _step_ml(ctx: LearningContext, report: LearningReport) -> None:
     )
     if result.model is None:
         report.lines.append(
-            f"ML filter for {name}: {len(samples)} samples; "
+            f"ML filter: {len(samples)} samples pooled across {len(enabled)} strategy(ies); "
             f"{result.summary().splitlines()[-1].strip()}"
         )
         return
-    model_name = f"meta_{name}"
+    model_name = f"meta_{primary}"
     version = ctx.registry.save(
         model_name,
         result.model,
         {
-            "strategy": name,
+            "strategy": primary,
             "threshold": result.threshold,
             "passed": result.passed,
             **result.metrics,
@@ -353,7 +354,7 @@ def _step_ml(ctx: LearningContext, report: LearningReport) -> None:
         )
     elif ctx.overrides.model() is None:
         ctx.overrides.set_model(
-            model_name, version, "shadow", result.threshold, at=ctx.now, strategy=name
+            model_name, version, "shadow", result.threshold, at=ctx.now, strategy=primary
         )
         report.lines.append(
             f"ML filter {model_name}/{version} passed all gates: now running in SHADOW "

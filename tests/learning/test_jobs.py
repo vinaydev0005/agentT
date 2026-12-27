@@ -245,7 +245,7 @@ def test_ml_waits_for_enough_data(tmp_path: Path) -> None:
     """With tune_symbol set but pooling every symbol, too few total samples still gates out."""
 
     def loader(sym: str, name: str) -> list:
-        return samples_from(1.5, n=10)  # 10 x 17 = 170 < 300 pooled samples
+        return samples_from(1.5, n=5)  # 5 x 17 x 3 = 255 < 300 pooled samples
 
     ctx = make_ctx(
         tmp_path,

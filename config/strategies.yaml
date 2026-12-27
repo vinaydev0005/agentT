@@ -2,7 +2,7 @@
 # until the operator runs `/live on <strategy>`. Shadow is the pre-forward-test state.
 trend_pullback:
   enabled: true
-  mode: "shadow"              # off | shadow | live  (shadow = logged, never sent)
+  mode: "shadow"              # off | shadow | live  (shadow = logged, never sent; arm via /live on <strategy>)
   version: "1.0.0"
   sessions: ["london", "london_ny_overlap"]
   params:
@@ -16,7 +16,7 @@ trend_pullback:
     max_spread_pips: 1.5
 ema_adx:
   enabled: true
-  mode: "shadow"              # off | shadow | live  (shadow = logged, never sent)
+  mode: "shadow"              # off | shadow | live  (shadow = logged, never sent; arm via /live on <strategy>)
   version: "1.0.0"
   sessions: []
   params:
@@ -28,7 +28,7 @@ ema_adx:
     max_spread_pips: 1.5
 bollinger_reversion:
   enabled: true
-  mode: "shadow"              # off | shadow | live  (shadow = logged, never sent)
+  mode: "shadow"              # off | shadow | live  (shadow = logged, never sent; arm via /live on <strategy>)
   version: "1.0.0"
   sessions: ["london", "london_ny_overlap"]
   params:

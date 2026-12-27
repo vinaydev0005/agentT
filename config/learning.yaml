@@ -14,6 +14,8 @@ tune_symbol: EUR_USD
 # Optional history files (M1) for learning before the archive has grown. Example:
 # history:
 #   EUR_USD: {path: data/EURUSD_M1.csv, format: histdata}
+history:
+  EUR_USD: {path: data/history/EURUSD_M1_202501-202611.csv, format: generic}
 tuner:
   max_trials: 40
   min_trades: 30

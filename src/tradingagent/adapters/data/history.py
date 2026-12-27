@@ -49,7 +49,8 @@ def parse_dukascopy_csv(path: Path | str) -> pd.DataFrame:
 def parse_generic_csv(path: Path | str) -> pd.DataFrame:
     raw = pd.read_csv(path)
     raw.columns = [str(c).strip().lower() for c in raw.columns]
-    stamps = pd.to_datetime(raw["time"], utc=True)
+    stamp_col = raw.columns[0]
+    stamps = pd.to_datetime(raw[stamp_col], utc=True)
     keep = [c for c in [*_OHLC, "volume"] if c in raw.columns]
     return _finish(raw[keep].set_index(stamps))
 
