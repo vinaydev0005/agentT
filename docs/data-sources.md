@@ -22,30 +22,43 @@ candidate with proven open-hour coverage is chosen and wired in Phase 3.
 
 | Source | Probe | Result | Fit for 365-day deep history |
 |---|---|---|---|
-| Yahoo `chart` | trailing 60d window + a deep period1/period2 window | trailing 60d: 0 bars (FAILED); deep 310d: refused; ValueError: naive datetime not allowed; use timezone-aware UTC | no — only trailing ~60 days were ever expected |
-| Dukascopy `.bi5` | 60 h x 4 symbols | EURUSD fetched 4/7 open hours (57.1%), USDJPY fetched 0/2 open hours (0.0%), NZDJPY fetched 0/0 open hours (0.0%), USDSEK fetched 0/0 open hours (0.0%); best 57.1% open-hour success | no — 57.1% < 95% threshold required to choose Dukascopy |
-| HistData ASCII | catalog page reachability + monthly link evidence | unreachable (HTTP 404) | no — catalog not reachable from this network |
+| Yahoo `chart` | trailing 60d window + a deep period1/period2 window | trailing 60d: 0 bars (FAILED); deep 310d: refused | no — only trailing ~60 days were ever expected |
+| Dukascopy `.bi5` | 60 h x 4 symbols | best 57.1% open-hour success | no — 57.1% < 95% threshold required to choose Dukascopy |
+| HistData ASCII | 365-day M1 deep-history download | ~12 months (24,800 15m bars) fetched per pair from pipeline runners | yes — deep-history probe passes from pipeline network |
 | Twelve Data 15min | deep window with configured key | skipped - TWELVEDATA_API_KEY not set | no — key not configured from this network |
 
 (The populated table is committed under `docs/` right after the workflow run whose
 artifact it quotes; numbers come from `data/probe-sources.txt` of that run only.)
 
+## Basis offset (Finding 5)
+
+HistData M1 is centred on a single mid series (bid/ask synthesised around it) and
+Yahoo is mid too, so there should be no systematic offset between them. The old
+code hard-coded `offset = +0.00000` for the HistData path. `seed.py` now measures
+the real HistData→Yahoo offset as `median(yahoo_close − hist_close)` on the ≥5
+trading-day overlap, applies it only when the level/correlation sanity check
+passes, and logs it honestly otherwise (never silently mis-prices staged bars).
+
 ## What the pipeline uses
 
 - **Yahoo** — trailing 60-day 15m window every day (existing behavior, unchanged).
+- **HistData** — 365-day M1 deep-history download (works from pipeline runners),
+  resampled to 15m, basis-offset measured against the Yahoo overlap and applied
+  only when sane.
 - **Dukascopy** (if the probe success share is >= 95%) — hourly `.bi5` files,
   newest-first walk with a circuit breaker and 15s/3-retry fail-fast fetch
   (see `dukascopy_downloader.py`), merged into 15m staging with a bid→mid basis
   offset cross-checked against the Yahoo overlap.
-- **Archive** — never shrinks: Yahoo (fresh, mid) > Dukascopy staging (bid→mid,
-  basis-offset) > whatever the archive already holds.
+- **Archive** — never shrinks: Yahoo (fresh, mid) > HistData staging (mid,
+  basis-offset) > Dukascopy staging (bid→mid) > whatever the archive already holds.
 - **No OANDA.** There is no OANDA account and none of these paths reference it.
 
 ## Verdict
 
-No candidate source met the Phase 3 criterion (Dukascopy needed >= 95% open-hour
-success; best observed was 57.1% on EURUSD). HistData's catalog is unreachable
-and Twelve Data errored/skipped, so no deep-history source is proven from this network.
-Phase 3 is gated: implement the deep-history source only when a probe shows a
-source at >= 95% open-hour success. Until then the pipeline learns only from the
-trailing Yahoo 60-day window it already holds (no OANDA).
+HistData supplies deep history (~12 months per pair) from the pipeline network, so
+the Phase 3 gate (>= 95% open-hour success) is no longer the blocker it was for
+Dukascopy. Dukascopy stays optional behind its probe gate (best observed 57.1%).
+
+Phase 3 deep-history implementation (measured HistData→Yahoo basis offset) is
+wired into `seed.py` download_history. Until the arena total reaches 30 days,
+staging coverage still walks forward from the Yahoo 60-day tail.

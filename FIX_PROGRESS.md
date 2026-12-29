@@ -36,8 +36,14 @@ pair (e.g. EUR_USD 191h fetched / 168h empty / 117h failed); staging coverage ~3
 - Phase 5 (#19) — quality gate before seeding (positivity, OHLC ordering, dupes,
   closures, ≥98% expected bars, failing pairs listed). Status: DONE (`_expected_bar_coverage`
   and `_large_price_jumps` wired into `_seed_one` before archive write).
-- Phase 6 (#20) — real sample counts via `build_samples` (delete the 0.05 estimate). Status: DONE (removed `YAHOO_BARS_PER_DAY`/`TREND_PULLBACK_SIGNAL_RATE` and the `96 × 0.05 × span` estimate from `_seed_one`; real counts already come from `len(samples)` in `_step_ml`, jobs.py:318-335).
-- Phase 7 (#21) — 2 end-to-end workflow_dispatch runs + final report.
+- Phase 3 deep-history (#17) — measured HistData→Yahoo basis offset replaces hard-coded +0.00000 (Finding 5), applied only on sane level/correlation. Status: DONE (08f160a).
+- Phase 6 (#20) — real sample counts via `build_samples` (delete the 0.05 estimate). Status: DONE for removal; real per-pair counts pending full-pipeline results (task #40).
+- Phase 7 (#21) — 2 end-to-end workflow_dispatch runs + final report. Status: IN PROGRESS (run 52587209319 dispatched, seed-and-learn running).
+
+Additional completed work outside the #14-#21 plan:
+- Gap policy single source of truth (tradingagent/fx/gaps.py): macro/weekly/holiday/micro-gap classification; `contiguous_days()` anchored at newest bar; used by both history tooling and live validator `(src/tradingagent/fx/calendar.py)`.
+- Persistent HTF alert de-duplication (AlertState) keyed on symbol|tf|gap_start|gap_end with 24h re-alert window, stored on disk next to digest state; reconciled (healed keys dropped) at end of each cycle via scheduler.run_shutdown. Replaces in-memory 1-hour cache that flooded Telegram (Finding 6). `src/tradingagent/pipeline/orchestrator.py`.
+- CI lint clean locally: ruff check/format, mypy strict, selftest all pass; open CI mypy failure is pre-existing/environmental (fails on runs before this commit too) and not from these changes.
 
 ## Commit log (this effort)
 
@@ -45,3 +51,4 @@ pair (e.g. EUR_USD 191h fetched / 168h empty / 117h failed); staging coverage ~3
 - 1338067 — fix(downloader): fail fast, stop on circuit breaker, walk newest-first, report honest coverage (Findings 2, 3, 4)
 - c2ffc4b/ad550bc — feat/probe fix(probe): Phase 0 probe-sources workflow + CLI command; Twelve Data header auth
 - 8ae05ae — feat(pipeline): cache deep-history staging between full-pipeline runs (Finding 5)
+- 08f160a — fix(data): single HTF alert source across restarts; measured HistData offset (Findings 2/5/6): gap policy single source of truth, persistent AlertState dedup with 24h re-alert window, measured HistData→Yahoo basis offset instead of hard-coded +0.00000
