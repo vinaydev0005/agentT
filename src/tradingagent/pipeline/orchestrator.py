@@ -16,7 +16,7 @@ import pandas as pd
 
 from tradingagent.adapters.notify.formatting import SignalContext, format_signal
 from tradingagent.adapters.storage.candle_archive import CandleArchive
-from tradingagent.adapters.storage.digest_state import DigestState
+from tradingagent.adapters.storage.digest_state import AlertState, DigestState
 from tradingagent.adapters.storage.trade_journal import session_of
 from tradingagent.config.schemas import AppConfig
 from tradingagent.domain.events import (
@@ -58,9 +58,14 @@ from tradingagent.utils.timeutils import drop_forming_candle, timeframe_to_timed
 logger = logging.getLogger(__name__)
 
 
-# Cache of already-alerted HTF data problems to avoid Telegram spam.
-# Key: (symbol, timeframe, problem_string) -> last_alert_time
-_HTF_ALERT_CACHE: dict[tuple[str, str, str], datetime] = {}
+# Persistent HTF alert de-duplication, keyed on (symbol, timeframe, gap_start,
+# gap_end) with a 24-hour re-alert window. Lives in `AlertState` on disk so the
+# alert cache survives worker process restarts (Finding 4).
+_HTF_ALERT_STATE: AlertState | None = None
+
+# Keys seen in the current cycle, used to reconcile (drop healed gaps) at the
+# end of each cycle so a healed gap re-alerts if it re-occurs.
+_HTF_SEEN_KEYS: set[str] = set()
 
 # Cache of data problems already logged during the current process, so a
 # persistent historical gap doesn't spam the log once per candle during backfill.
@@ -68,17 +73,56 @@ _HTF_ALERT_CACHE: dict[tuple[str, str, str], datetime] = {}
 _DATA_WARNING_CACHE: set[tuple[str, str, str]] = set()
 
 
-def _maybe_alert_htf_problem(d: Deps, symbol: str, timeframe: str, problems: list[str]) -> None:
-    """Send admin alert for HTF data problem only once per unique problem."""
-    key = (symbol, timeframe, "; ".join(problems))
+def _alert_state(d: Deps) -> AlertState:
+    """Lazily build the persistent alert store next to the digest state."""
+    global _HTF_ALERT_STATE
+    if _HTF_ALERT_STATE is None:
+        base = (d.data_dir or Path(".")) / "state"
+        base.mkdir(parents=True, exist_ok=True)
+        _HTF_ALERT_STATE = AlertState(base / "alert_state.json")
+    return _HTF_ALERT_STATE
+
+
+def reconcile_alert_state() -> None:
+    """Drop alert keys not seen this cycle — healed gaps re-alert if they return.
+
+    Called once per cycle end (from run_shutdown). Clears the seen-key set so
+    the next cycle starts fresh.
+    """
+    global _HTF_ALERT_STATE, _HTF_SEEN_KEYS
+    if _HTF_ALERT_STATE is not None:
+        _HTF_ALERT_STATE.reconcile(_HTF_SEEN_KEYS)
+        _HTF_SEEN_KEYS = set()
+
+
+def _maybe_alert_htf_problem(d: Deps, symbol: str, timeframe: str, gaps: list[str]) -> None:
+    """Send admin alert for HTF data problem once per unique gap.
+
+    Keyed on (symbol, timeframe, gap_start, gap_end) rather than the whole
+    problem string, so different gaps on the same pair each alert once. A healed
+    gap (absent next cycle) clears its key and re-alerts if it returns.
+    """
+    import re
+
+    alert_state = _alert_state(d)
     now = d.clock.now()
-    last = _HTF_ALERT_CACHE.get(key)
-    # Alert if never seen, or if it's been more than 1 hour since the last alert
-    if last is None or (now - last).total_seconds() > 3600:
-        detail = f"{timeframe} data unusable: {problems}"
-        d.bus.publish(ComponentError(at=now, component="data_provider", detail=detail))
-        _admin(d, f"{symbol} {detail}")
-        _HTF_ALERT_CACHE[key] = now
+    # Extract gap start/end timestamps from problem strings for the alert key.
+    # validate_candles emits e.g. "3 gap(s) unexplained by market closure,
+    # first 2026-12-25 00:00:00+00:00". The first timestamp is used as both
+    # gap_start and gap_end when a range isn't available.
+    gap_start = gap_end = ""
+    for g in gaps:
+        m = re.search(r"(\d{4}-\d{2}-\d{2}[\sT]\d{2}:\d{2}:\d{2}[^\s,]*)", g)
+        if m:
+            gap_start = gap_end = m.group(1)
+            break
+    _HTF_SEEN_KEYS.add(f"{symbol}|{timeframe}|{gap_start}|{gap_end}")
+    if not alert_state.should_alert(symbol, timeframe, gap_start, gap_end):
+        return
+    detail = f"{timeframe} data unusable: {gaps}"
+    d.bus.publish(ComponentError(at=now, component="data_provider", detail=detail))
+    _admin(d, f"{symbol} {detail}")
+    alert_state.record(symbol, timeframe, gap_start, gap_end)
 
 
 @dataclass(frozen=True, slots=True)

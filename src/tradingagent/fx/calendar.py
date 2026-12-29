@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
-from tradingagent.utils.timeutils import ensure_utc, gaps_seconds, timeframe_to_timedelta
+from tradingagent.utils.timeutils import ensure_utc
 
 NEW_YORK = ZoneInfo("America/New_York")
 _ROLLOVER = time(17, 0)  # 17:00 New York is the FX "day" boundary and the weekly close
@@ -108,16 +108,14 @@ class FxCalendar:
         return frozenset(active)
 
     def unexpected_gaps(self, index: pd.DatetimeIndex, timeframe: str) -> list[pd.Timestamp]:
-        """Gaps between consecutive candles that the market calendar does NOT explain."""
-        step = timeframe_to_timedelta(timeframe)
-        big = np.flatnonzero(gaps_seconds(index) > step.total_seconds())  # only real gaps
-        bad: list[pd.Timestamp] = []
-        for pos in big.tolist():
-            previous, current = index[int(pos)], index[int(pos) + 1]
-            missing = pd.date_range(previous + step, current - step, freq=step)
-            if self.open_mask(missing).any():
-                bad.append(current)
-        return bad
+        """Gaps between consecutive candles that the calendar does NOT explain.
+
+        Weekly closures, holidays and tolerated micro-gaps are excluded; only
+        macro-gaps (real data holes in open-market time) are reported.
+        """
+        from tradingagent.fx.gaps import unexpected_gaps as _ug
+
+        return _ug(index, timeframe, self)
 
 
 def fx_trading_day(at: datetime) -> date:

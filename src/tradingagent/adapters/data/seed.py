@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pandas as pd
 
@@ -235,26 +235,35 @@ def contiguous_days(frame: pd.DataFrame | None, calendar: FxCalendar | None = No
     Coverage honesty (Finding 4): the OLD metric, `(last - first).days`, walks
     from the oldest staged bar to the newest and calls a year ~100% covered
     when a single Friday evening sits next to a Yahoo 60-day tail. The run is
-    anchored at the NEWEST bar and walk backwards: the first gap that is not a
-    weekend/holiday closure ends the run, so the number only ever counts real
-    adjacent bars. Returns 0.0 for empty/one-bar frames.
+    anchored at the NEWEST bar and walk backwards: the first *macro-gap* (a gap
+    not explained by weekly closure, holiday, or a tolerated micro-gap) ends
+    the run, so the number only ever counts real adjacent bars. Micro-gaps of
+    at most 2 consecutive 15m bars outside closures are tolerated when price is
+    continuous across them — a single missing bar at 2026-12-28 02:15 or the
+    Christmas hole no longer truncates a good year to ~1 day. Returns 0.0 for
+    empty/one-bar frames.
     """
     if frame is None or len(frame) < 2:
         return 0.0
-    index = frame.index
+    index = cast(pd.DatetimeIndex, frame.index)
     cal = calendar if calendar is not None else FxCalendar()
+    from tradingagent.fx.gaps import GapPolicy
+
+    policy = GapPolicy(calendar=cal, timeframe="15m")
+    classifications = policy.classify(index)
+    macro = [g for g in classifications if g.kind == "macro"]
+    if not macro:
+        return float((index[-1] - index[0]).total_seconds() / 86400)
+    # The newest macro-gap ends the run: everything before its first missing bar
+    # is excluded; bars after it (up to the newest) form the contiguous run.
+    newest_macro = macro[-1]
     run_start = index[0]
-    for i in range(len(index) - 1, 0, -1):
-        step = index[i] - index[i - 1]
-        if step <= _FIFTEEN_MINUTES:
-            continue
-        missing = pd.date_range(
-            index[i - 1] + _FIFTEEN_MINUTES, index[i] - _FIFTEEN_MINUTES, freq=_FIFTEEN_MINUTES
-        )
-        if missing.empty or not _has_open_missing_bars(missing, cal):
-            continue
-        run_start = index[i]
-        break
+    first_missing = newest_macro.first_missing
+    if first_missing is not None:
+        for ts in index:
+            if ts >= first_missing:
+                run_start = ts
+                break
     return float((index[-1] - run_start).total_seconds() / 86400)
 
 
@@ -822,6 +831,20 @@ def download_history(
             deep_frame = hist_frame
             deep_usable = True
             deep_source = "HistData"
+            # Measure the real HistData-to-Yahoo offset on the overlap (Finding 5).
+            # HistData M1 is mid (synthesised around a single mid series); Yahoo is
+            # mid too, so the offset should be small (~0). Log it honestly instead
+            # of hard-coding +0.00000.
+            if not yahoo.empty:
+                computed = basis_offset(yahoo, hist_frame)
+                if _basis_is_sane(symbol, yahoo, hist_frame, computed):
+                    offset = computed
+                else:
+                    print(
+                        "    "
+                        f"{symbol}: computed HistData basis offset {computed:+.5f} implausible "
+                        f"vs Yahoo level — offset not applied"
+                    )
     except Exception as exc:  # HistData failure falls back to Dukascopy below
         print(
             f"    {symbol}: HistData unavailable ({type(exc).__name__}: {exc}) "

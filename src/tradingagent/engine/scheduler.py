@@ -14,7 +14,7 @@ from tradingagent.domain.events import CandleClosed
 from tradingagent.domain.models import Signal
 from tradingagent.engine.digest import check_daily_digest
 from tradingagent.engine.learning_schedule import run_due_learning_cycles
-from tradingagent.pipeline.orchestrator import Deps, on_candle_closed
+from tradingagent.pipeline.orchestrator import Deps, on_candle_closed, reconcile_alert_state
 from tradingagent.ports import Clock
 from tradingagent.utils.timeutils import ensure_utc, timeframe_to_timedelta
 
@@ -83,6 +83,7 @@ def run_shutdown(deps: Deps, now: datetime | None = None) -> None:
     try:
         check_daily_digest(deps)
         run_due_learning_cycles(deps, now)
+        reconcile_alert_state()
     except Exception:  # a failing shutdown must never raise
         logger.exception("shutdown phase failed")
 
