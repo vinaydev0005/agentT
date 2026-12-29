@@ -1,4 +1,5 @@
 """Test HistData POST download to /get.php"""
+
 from __future__ import annotations
 
 import re
@@ -12,9 +13,7 @@ PAGE_URL = (
 
 
 def main() -> None:
-    opener = urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor()
-    )
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
     opener.addheaders = [("User-Agent", "Mozilla/5.0")]
 
     # 1. GET page → capture tk token
@@ -28,7 +27,7 @@ def main() -> None:
     form = m.group(0)
 
     fields = {}
-    for inp in re.findall(r'<input[^>]*>', form):
+    for inp in re.findall(r"<input[^>]*>", form):
         name = re.search(r'name="([^"]+)"', inp)
         value = re.search(r'value="([^"]*)"', inp)
         if name:

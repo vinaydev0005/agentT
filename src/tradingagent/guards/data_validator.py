@@ -70,9 +70,8 @@ def validate_candles(
             # (e.g. a 15m EUR_USD bar at 36071 instead of ~1.1). Detecting
             # deviation from the *global* price level catches clustered bad
             # feed days that a rolling/windowed median would miss.
-            deviated = (
-                (close_series < level / max_price_jump_multiple)
-                | (close_series > level * max_price_jump_multiple)
+            deviated = (close_series < level / max_price_jump_multiple) | (
+                close_series > level * max_price_jump_multiple
             )
             bad_level = int(deviated.sum())
             if bad_level:

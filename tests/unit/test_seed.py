@@ -440,6 +440,7 @@ def test_download_history_dukascopy_called_with_full_range_not_just_overlap(
     data_dir = tmp_path / "data"
     now = datetime(2024, 1, 3, tzinfo=UTC)
     expect_start = now - timedelta(days=365)
+
     def download_histdata(sym, s, e, max_minutes=None):  # stubbed: HistData unusable -> Dukascopy
         return DownloadResult(
             frame=pd.DataFrame(),

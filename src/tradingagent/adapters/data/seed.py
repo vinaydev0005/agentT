@@ -617,14 +617,10 @@ def _seed_one(
     price_level_corruption = [
         p for p in problems if "deviating >" in p and "from typical price level" in p
     ]
-    close_jumps = [
-        p for p in problems if "close-to-close price jump" in p
-    ]
+    close_jumps = [p for p in problems if "close-to-close price jump" in p]
     gaps = [p for p in problems if "gap" in p.lower()]
     if price_level_corruption:
-        print(
-            f"    {symbol}: quality gate rejected seed ({'; '.join(price_level_corruption)})"
-        )
+        print(f"    {symbol}: quality gate rejected seed ({'; '.join(price_level_corruption)})")
         return f"{symbol}: skipped (quality gate: {'; '.join(price_level_corruption)})"
     if close_jumps:
         print(
@@ -812,9 +808,7 @@ def download_history(
     # ------------------------------------------------------------------
     hd_symbol = spec.base + spec.quote  # HistData uses no underscore (e.g. "EURUSD")
     try:
-        hd_result = download_histdata(
-            hd_symbol, start, end, max_minutes=max_minutes
-        )
+        hd_result = download_histdata(hd_symbol, start, end, max_minutes=max_minutes)
         hist_frame = hd_result.frame
         hist_months_fetched = hd_result.months_fetched
         hist_months_empty = hd_result.months_empty
@@ -867,22 +861,14 @@ def download_history(
                     columns=[c for c in renamed.columns if c.startswith(("bid_", "ask_"))]
                 )
                 keep_m1 = [
-                    c
-                    for c in renamed.columns
-                    if c in ("open", "high", "low", "close", "volume")
+                    c for c in renamed.columns if c in ("open", "high", "low", "close", "volume")
                 ]
                 renamed = renamed[keep_m1]
                 # Drop non-positive / NaN bars: corrupt Dukascopy payloads must never be staged.
-                ohlc_cols = [
-                    c
-                    for c in ("open", "high", "low", "close")
-                    if c in renamed.columns
-                ]
+                ohlc_cols = [c for c in ("open", "high", "low", "close") if c in renamed.columns]
                 if ohlc_cols:
                     prices = renamed[ohlc_cols].astype(float)
-                    renamed = renamed[
-                        prices.gt(0).all(axis=1) & prices.notna().all(axis=1)
-                    ].copy()
+                    renamed = renamed[prices.gt(0).all(axis=1) & prices.notna().all(axis=1)].copy()
                 deep_frame = renamed
                 deep_usable = not renamed.empty
                 deep_source = "Dukascopy"
@@ -906,10 +892,7 @@ def download_history(
                                 f"vs Yahoo level — not persisted"
                             )
         except Exception as exc:  # Dukascopy failure must never abort the download
-            print(
-                f"    {symbol}: Dukascopy unavailable "
-                f"({type(exc).__name__}: {exc}) — Yahoo-only"
-            )
+            print(f"    {symbol}: Dukascopy unavailable ({type(exc).__name__}: {exc}) — Yahoo-only")
 
     # ------------------------------------------------------------------
     # Stage deep history: Dukascopy M1 resampled to 15m (offset-adjusted
@@ -927,9 +910,7 @@ def download_history(
         # (line 833) so staging holds uniform timeframe candles.
         d15 = resample_ohlc(d15, "15m")
         if d15.empty:
-            print(
-                f"    {symbol}: HistData frame resampled to empty — dropping deep staging"
-            )
+            print(f"    {symbol}: HistData frame resampled to empty — dropping deep staging")
             deep_usable = False
         # Apply basis offset so the deep-history source's mid scale matches Yahoo mid scale.
         if offset != 0.0:

@@ -1,4 +1,5 @@
 """Test HistData download mechanism (scrapes the /get.php form fields)."""
+
 from __future__ import annotations
 
 import re
@@ -26,7 +27,7 @@ def main() -> None:
     form = m.group(0)
     print("FORM FOUND, len:", len(form))
 
-    inputs = re.findall(r'<input[^>]*>', form)
+    inputs = re.findall(r"<input[^>]*>", form)
     print("INPUT FIELDS:")
     for inp in inputs:
         name = re.search(r'name="([^"]+)"', inp)

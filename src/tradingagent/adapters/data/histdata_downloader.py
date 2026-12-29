@@ -69,6 +69,7 @@ def _base_quote_symbol(symbol: str) -> str:
         return f"{symbol[:3]}_{symbol[3:]}"
     return symbol
 
+
 # Retry/backoff settings mirroring the Dukascopy downloader.
 _TRANSIENT_HTTP_CODES = (429, 500, 502, 503, 504)
 _REQUEST_TIMEOUT_SECONDS = 30
@@ -149,18 +150,14 @@ def _fetch_page(symbol: str, year: int, month: int) -> str:
         try:
             with urlopen(req, timeout=_REQUEST_TIMEOUT_SECONDS) as resp:
                 if resp.status != 200:
-                    raise DataUnavailableError(
-                        f"HistData page returned HTTP {resp.status}"
-                    )
+                    raise DataUnavailableError(f"HistData page returned HTTP {resp.status}")
                 body: bytes = resp.read()
                 return body.decode("utf-8", errors="replace")
         except HTTPError as e:
             if e.code == 404:
                 return ""  # no page for this month
             if e.code not in _TRANSIENT_HTTP_CODES:
-                raise DataUnavailableError(
-                    f"HistData page returned HTTP {e.code}"
-                ) from e
+                raise DataUnavailableError(f"HistData page returned HTTP {e.code}") from e
             last_err = e
         except Exception as exc:  # transient network error
             last_err = exc
@@ -191,18 +188,14 @@ def _post_download(fields: dict[str, str]) -> bytes:
         try:
             with urlopen(req, timeout=_REQUEST_TIMEOUT_SECONDS) as resp:
                 if resp.status != 200:
-                    raise DataUnavailableError(
-                        f"HistData download returned HTTP {resp.status}"
-                    )
+                    raise DataUnavailableError(f"HistData download returned HTTP {resp.status}")
                 body: bytes = resp.read()
                 return body
         except HTTPError as e:
             if e.code in _TRANSIENT_HTTP_CODES:
                 last_err = e
             else:
-                raise DataUnavailableError(
-                    f"HistData download returned HTTP {e.code}"
-                ) from e
+                raise DataUnavailableError(f"HistData download returned HTTP {e.code}") from e
         except Exception as exc:
             last_err = exc
         if attempt <= _MAX_RETRIES:
@@ -243,9 +236,7 @@ def _parse_histdata_csv(content: bytes, symbol: str) -> pd.DataFrame:
         if len(parts) < 5:
             continue
         try:
-            stamp = pd.to_datetime(parts[0], format="%Y%m%d %H%M%S").tz_localize(
-                _EST
-            )
+            stamp = pd.to_datetime(parts[0], format="%Y%m%d %H%M%S").tz_localize(_EST)
             o = float(parts[1])
             h = float(parts[2])
             low = float(parts[3])
@@ -260,9 +251,7 @@ def _parse_histdata_csv(content: bytes, symbol: str) -> pd.DataFrame:
     if not rows:
         return pd.DataFrame()
 
-    df = pd.DataFrame(
-        rows, columns=["time", "open", "high", "low", "close", "volume"]
-    )
+    df = pd.DataFrame(rows, columns=["time", "open", "high", "low", "close", "volume"])
     df["time"] = pd.to_datetime(df["time"], utc=True)
     df = df.set_index("time").sort_index()
     df = df[~df.index.duplicated(keep="last")]
@@ -286,11 +275,23 @@ def _parse_histdata_csv(content: bytes, symbol: str) -> pd.DataFrame:
     df["ask_low"] = df["low"] + half
     df["ask_close"] = df["close"] + half
     df["volume"] = df["volume"].astype(float)
-    return df[[
-        "open", "high", "low", "close", "volume",
-        "bid_open", "bid_high", "bid_low", "bid_close",
-        "ask_open", "ask_high", "ask_low", "ask_close",
-    ]]
+    return df[
+        [
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume",
+            "bid_open",
+            "bid_high",
+            "bid_low",
+            "bid_close",
+            "ask_open",
+            "ask_high",
+            "ask_low",
+            "ask_close",
+        ]
+    ]
 
 
 def download_histdata_m1(
@@ -325,9 +326,7 @@ def download_histdata_m1(
         raise ValueError("start must be before end")
     _validate_histdata_symbol(symbol)
 
-    deadline = (
-        datetime.now(UTC) + timedelta(minutes=max_minutes) if max_minutes else None
-    )
+    deadline = datetime.now(UTC) + timedelta(minutes=max_minutes) if max_minutes else None
 
     all_frames: list[pd.DataFrame] = []
     months_fetched = 0
@@ -442,8 +441,15 @@ def download_histdata_m1(
     if not all_frames:
         result_frame = pd.DataFrame(
             columns=[
-                "bid_open", "bid_high", "bid_low", "bid_close",
-                "ask_open", "ask_high", "ask_low", "ask_close", "volume",
+                "bid_open",
+                "bid_high",
+                "bid_low",
+                "bid_close",
+                "ask_open",
+                "ask_high",
+                "ask_low",
+                "ask_close",
+                "volume",
             ],
             index=pd.DatetimeIndex([], tz="UTC"),
         )
