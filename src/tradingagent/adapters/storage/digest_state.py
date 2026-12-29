@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -17,6 +18,13 @@ logger = logging.getLogger(__name__)
 
 # Re-alert window: a healed gap can re-alert after this many hours.
 REALERT_WINDOW_HOURS = 24
+
+# Path segments never accepted inside a state-file path — blocks traversal
+# attempts (e.g. `../../etc/passwd`) via the `data_dir` constructor argument.
+_FORBIDDEN_PATH_SEGMENTS = ("..",)
+
+# State file permissions: owner read/write only.
+_STATE_FILE_MODE = 0o600
 
 
 class DigestState:
@@ -72,7 +80,13 @@ class AlertState:
     """
 
     def __init__(self, path: Path | str | None = None) -> None:
-        self._path = None if path is None else Path(path)
+        # Path-traversal guard: reject any `..` segment so a caller-controlled
+        # `data_dir` cannot escape the intended state directory (Findings 1/2).
+        if path is not None and any(seg == ".." for seg in Path(path).parts):
+            raise ValueError(f"alert state path contains forbidden '..' segment: {path}")
+        # Resolve so symlinks/relative input cannot be redirected outside the
+        # intended directory; keep None meaning "no persistence".
+        self._path = None if path is None else Path(path).resolve()
         self._entries: dict[str, datetime] = {}
         self._load()
 
@@ -126,6 +140,8 @@ class AlertState:
         temporary = self._path.with_name(self._path.name + ".tmp")
         payload = {"alerts": {k: v.isoformat() for k, v in self._entries.items()}}
         temporary.write_text(json.dumps(payload), encoding="utf-8")
+        # Restrict state file to owner read/write only (Findings 1/2).
+        os.chmod(temporary, _STATE_FILE_MODE)
         temporary.replace(self._path)
 
 

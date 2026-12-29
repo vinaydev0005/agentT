@@ -103,19 +103,30 @@ def _maybe_alert_htf_problem(d: Deps, symbol: str, timeframe: str, gaps: list[st
     gap (absent next cycle) clears its key and re-alerts if it returns.
     """
     import re
+    from datetime import UTC as _UTC
+    from datetime import datetime as _datetime
 
     alert_state = _alert_state(d)
     now = d.clock.now()
     # Extract gap start/end timestamps from problem strings for the alert key.
     # validate_candles emits e.g. "3 gap(s) unexplained by market closure,
-    # first 2026-12-25 00:00:00+00:00". The first timestamp is used as both
-    # gap_start and gap_end when a range isn't available.
+    # first 2026-12-25 00:00:00+00:00". Extracted values are validated strictly
+    # (Finding 3): they are only ever used as a JSON key in alert_state.json —
+    # never as a filesystem path or shell argument — and a malformed timestamp
+    # degrades to an empty key so it cannot collide or confuse reconciliation.
     gap_start = gap_end = ""
     for g in gaps:
         m = re.search(r"(\d{4}-\d{2}-\d{2}[\sT]\d{2}:\d{2}:\d{2}[^\s,]*)", g)
-        if m:
-            gap_start = gap_end = m.group(1)
-            break
+        if not m:
+            continue
+        try:
+            parsed = _datetime.fromisoformat(m.group(1).replace(" ", "T"))
+        except ValueError:
+            continue
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=_UTC)
+        gap_start = gap_end = parsed.isoformat()
+        break
     _HTF_SEEN_KEYS.add(f"{symbol}|{timeframe}|{gap_start}|{gap_end}")
     if not alert_state.should_alert(symbol, timeframe, gap_start, gap_end):
         return
