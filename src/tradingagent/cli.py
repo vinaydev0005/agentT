@@ -603,3 +603,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ConfigError, DataUnavailableError) as exc:
         print(f"Error: {exc}")
         return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

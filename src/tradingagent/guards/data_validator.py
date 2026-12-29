@@ -64,18 +64,40 @@ def validate_candles(
 
     if len(index) > 1 and max_price_jump_multiple is not None:
         close_series = candles["close"].astype(float)
+        level = float(close_series.median())
+        if level > 0:
+            # Layer 1: corrupt payloads print at a wildly wrong price level
+            # (e.g. a 15m EUR_USD bar at 36071 instead of ~1.1). Detecting
+            # deviation from the *global* price level catches clustered bad
+            # feed days that a rolling/windowed median would miss.
+            deviated = (
+                (close_series < level / max_price_jump_multiple)
+                | (close_series > level * max_price_jump_multiple)
+            )
+            bad_level = int(deviated.sum())
+            if bad_level:
+                problems.append(
+                    f"{bad_level} bar(s) with close price deviating > "
+                    f"{max_price_jump_multiple:g}x from typical price level"
+                )
+
+        # Layer 2: an instantaneous close-to-close move far beyond the
+        # typical bar move is a single-bar anomaly (corrupt spike or a gap
+        # event). Keep this as an additional detector even though legitimate
+        # news can also exceed 5x the typical quiet-period move; Layer 1 is
+        # the hard price-level corruption gate.
         diffs = close_series.diff().abs()
         typical = float(diffs.median())
         if typical <= 0:
-            # Flat baseline: an absolute move larger than 0.5% of the price level
-            # already counts as anomalous (same convention as _large_price_jumps).
+            # Flat baseline: an absolute move larger than 0.5% of the price
+            # level already counts as anomalous.
             typical = float(close_series.abs().median()) * 0.005
         if typical > 0:
             threshold = max_price_jump_multiple * typical
-            bad = int((diffs > threshold).sum())
-            if bad:
+            bad_jump = int((diffs > threshold).sum())
+            if bad_jump:
                 problems.append(
-                    f"{bad} bar(s) with close-to-close price jump "
+                    f"{bad_jump} bar(s) with close-to-close price jump "
                     f"> {max_price_jump_multiple:g}x typical move"
                 )
 

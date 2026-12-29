@@ -128,6 +128,8 @@ class DownloadResult:
     `frame` holds the merged M1 candles. `hours_fetched` counts hours that
     yielded data, `hours_empty` hours with no data (404, closed weekends),
     and `hours_failed` hours that could not be fetched after all retries.
+    `months_*` counters carry the equivalent HistData-oriented counters so
+    results are interchangeable with :func:`download_histdata_m1` results.
     `complete` is False when the download was cut short by the deadline or
     when any hour failed; the caller can use it to decide whether to re-run.
     `blocked` marks a circuit-breaker abort (unhealthy feed): `complete` is
@@ -135,10 +137,13 @@ class DownloadResult:
     """
 
     frame: pd.DataFrame
-    hours_fetched: int
-    hours_empty: int
-    hours_failed: int
-    complete: bool
+    hours_fetched: int = 0
+    hours_empty: int = 0
+    hours_failed: int = 0
+    months_fetched: int = 0
+    months_empty: int = 0
+    months_failed: int = 0
+    complete: bool = False
     blocked: bool = False
     blocked_reason: str = ""
 

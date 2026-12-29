@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -22,6 +23,7 @@ from tradingagent.adapters.data.dukascopy_downloader import (
     DownloadResult,
     download_dukascopy_m1,
 )
+from tradingagent.adapters.data.histdata_downloader import download_histdata_m1
 from tradingagent.adapters.data.history import resample_ohlc
 from tradingagent.adapters.data.yahoo_provider import (
     _MAX_DAYS,
@@ -600,14 +602,37 @@ def _seed_one(
     # Quality gate: corrupt bars must never reach the archive. Gap/coverage
     # problems are reported but do not block seeding of otherwise-valid bars
     # (weekends/holidays legitimately create gaps in real FX history).
-    # Close-to-close price jumps above 5x the typical move are corruption,
-    # not real quotes — reject before they reach the archive and starve ML.
+    # Price-level corruption (a bar printing at a wildly wrong price level,
+    # e.g. EUR_USD at 36071 instead of ~1.1) is real corruption — reject the
+    # seed before it reaches the archive and starves ML.
+    # Close-to-close jumps above 5x the typical move also flag but real FX
+    # news (NFP, ECB) legitimately exceeds that in single bars, so treat them
+    # as a loud warning, not a hard rejection; close-price anomalies are
+    # cleaned at read time by drop_price_jumps anyway.
+    # We validate the merged frame (incoming Yahoo tail + staged deep history
+    # joined with the existing archive) so both new and legacy corruption are
+    # caught by the price-level gate.
     calendar = FxCalendar()
     problems = validate_candles(merged, "15m", calendar=calendar, max_price_jump_multiple=5.0)
-    corruption = [p for p in problems if "gap" not in p.lower()]
-    if corruption:
-        print(f"    {symbol}: quality gate rejected seed ({'; '.join(corruption)})")
-        return f"{symbol}: skipped (quality gate: {'; '.join(corruption)})"
+    price_level_corruption = [
+        p for p in problems if "deviating >" in p and "from typical price level" in p
+    ]
+    close_jumps = [
+        p for p in problems if "close-to-close price jump" in p
+    ]
+    gaps = [p for p in problems if "gap" in p.lower()]
+    if price_level_corruption:
+        print(
+            f"    {symbol}: quality gate rejected seed ({'; '.join(price_level_corruption)})"
+        )
+        return f"{symbol}: skipped (quality gate: {'; '.join(price_level_corruption)})"
+    if close_jumps:
+        print(
+            f"    {symbol}: {close_jumps[0]} — flagged, kept (real FX news can "
+            f"exceed 5x the typical quiet-period move in a single bar)"
+        )
+    if gaps:
+        print(f"    {symbol}: {gaps[0]}")
 
     # Phase 5 coverage gate: when staging is the primary deep-history source
     # (archive missing or below min_days), reject it if it covers less than 98%
@@ -683,22 +708,25 @@ def download_history(
     get: HttpGet = default_get,
     symbol_map: dict[str, str] | None = None,
     max_minutes: float | None = None,
-    download: Callable[..., DownloadResult] = download_dukascopy_m1,
+    download_histdata: Callable[..., Any] = download_histdata_m1,
+    download: Callable[..., Any] = download_dukascopy_m1,
 ) -> DownloadSummary:
     """Download deep history for `symbol`, stage it as 15m, and persist the basis.
 
-    Dukascopy is the primary deep-history source: it is asked for the full
-    ``days`` span and resumes via the M1 resume artifact so partial downloads
-    continue on retry. Yahoo's trailing window (most recent ~60 days at 15m)
-    keeps priority on the overlap via ``merge_frames(keep="last")`` so the
-    freshest close is always on Yahoo's mid scale. Dukascopy is best-effort
-    and never a blocker; a staging file is ALWAYS written when Yahoo returns
-    data, so the downstream seeder never sees "no staging file".
+    HistData is the primary deep-history source (Phase 3): it is asked for the
+    full ``days`` span, month by month, and resumes via the M1 resume artifact
+    so partial downloads continue on retry. Yahoo's trailing window (most recent
+    ~60 days at 15m) keeps priority on the overlap via
+    ``merge_frames(keep="last")`` so the freshest close is always on Yahoo's mid
+    scale. Dukascopy is the fallback when HistData is unavailable for a month;
+    both are best-effort and never a blocker. A staging file is ALWAYS written
+    when Yahoo returns data, so the downstream seeder never sees "no staging
+    file".
 
     The M1 resume artifact lives next to the 15m staging file (see `_m1_path`),
-    so a partial Dukascopy download can resume from where it stopped. Returns
-    ``complete=True`` when the full span is covered (Yahoo tail served and
-    Dukascopy walked the whole range without deadline truncation).
+    so a partial download can resume from where it stopped. Returns
+    ``complete=True`` when the full span is covered (Yahoo tail served and the
+    primary source walked the whole range without deadline truncation).
 
     Returns a human-readable summary line.
     """
@@ -763,71 +791,125 @@ def download_history(
     # mid scale. Never blocks staging.
     # ------------------------------------------------------------------
     offset = 0.0
-    dukascook_usable = False
-    renamed: pd.DataFrame | None = None
+    deep_frame: pd.DataFrame | None = None
+    deep_usable = False
+    hist_months_fetched = 0
+    hist_months_empty = 0
+    hist_months_failed = 0
+    hist_complete = False
+    hist_blocked = False
+    hist_blocked_reason = ""
     duk_hours_fetched = 0
     duk_hours_empty = 0
     duk_hours_failed = 0
     duk_complete = False
     duk_blocked = False
     duk_blocked_reason = ""
+    deep_source = ""
+
+    # ------------------------------------------------------------------
+    # Primary deep history: HistData monthly M1 zip downloads.
+    # ------------------------------------------------------------------
+    hd_symbol = spec.base + spec.quote  # HistData uses no underscore (e.g. "EURUSD")
     try:
-        result: DownloadResult = download(
-            duk_symbol, start, end, dest=m1_dest, max_minutes=max_minutes
+        hd_result = download_histdata(
+            hd_symbol, start, end, max_minutes=max_minutes
         )
-        m1 = result.frame
-        duk_hours_fetched = result.hours_fetched
-        duk_hours_empty = result.hours_empty
-        duk_hours_failed = result.hours_failed
-        duk_complete = result.complete
-        duk_blocked = result.blocked
-        duk_blocked_reason = result.blocked_reason
-        if duk_blocked:
-            print(f"    {symbol}: BLOCKED - {duk_blocked_reason}")
-        if not m1.empty:
-            m15 = resample_ohlc(m1, "15m")
-            renamed = m15.copy()
-            for src, dst in (
-                ("bid_open", "open"),
-                ("bid_high", "high"),
-                ("bid_low", "low"),
-                ("bid_close", "close"),
-            ):
-                if src in renamed.columns:
-                    renamed[dst] = renamed[src].astype(float)
-            renamed = renamed.drop(
-                columns=[c for c in renamed.columns if c.startswith(("bid_", "ask_"))]
+        hist_frame = hd_result.frame
+        hist_months_fetched = hd_result.months_fetched
+        hist_months_empty = hd_result.months_empty
+        hist_months_failed = hd_result.months_failed
+        hist_complete = hd_result.complete
+        hist_blocked = hd_result.blocked
+        hist_blocked_reason = hd_result.blocked_reason
+        if hist_blocked:
+            print(f"    {symbol}: HistData BLOCKED - {hist_blocked_reason}")
+        if not hist_frame.empty:
+            deep_frame = hist_frame
+            deep_usable = True
+            deep_source = "HistData"
+    except Exception as exc:  # HistData failure falls back to Dukascopy below
+        print(
+            f"    {symbol}: HistData unavailable ({type(exc).__name__}: {exc}) "
+            f"— falling back to Dukascopy"
+        )
+
+    # ------------------------------------------------------------------
+    # Fallback deep history: Dukascopy hourly .bi5, used only when HistData
+    # returned nothing usable for the whole span.
+    # ------------------------------------------------------------------
+    if not deep_usable:
+        try:
+            result: DownloadResult = download(
+                duk_symbol, start, end, dest=m1_dest, max_minutes=max_minutes
             )
-            keep_m1 = [
-                c for c in renamed.columns if c in ("open", "high", "low", "close", "volume")
-            ]
-            renamed = renamed[keep_m1]
-            # Drop non-positive / NaN bars: corrupt Dukascopy payloads must never be staged.
-            ohlc_cols = [c for c in ("open", "high", "low", "close") if c in renamed.columns]
-            if ohlc_cols:
-                prices = renamed[ohlc_cols].astype(float)
-                renamed = renamed[prices.gt(0).all(axis=1) & prices.notna().all(axis=1)].copy()
-            dukascook_usable = not renamed.empty
-            if dukascook_usable and not yahoo.empty:
-                y_level = float(yahoo["close"].astype(float).median())
-                d_level = float(renamed["close"].astype(float).median())
-                if y_level > 0 and not (0.5 * y_level < d_level < 2.0 * y_level):
-                    print(
-                        f"    {symbol}: Dukascopy scale ({d_level:.4f}) mismatches Yahoo mid "
-                        f"({y_level:.4f}) — Dukascopy not used for basis offset"
-                    )
-                    dukascook_usable = False
-                else:
-                    computed = basis_offset(yahoo, renamed)
-                    if _basis_is_sane(symbol, yahoo, renamed, computed):
-                        offset = computed
-                    else:
+            m1 = result.frame
+            duk_hours_fetched = result.hours_fetched
+            duk_hours_empty = result.hours_empty
+            duk_hours_failed = result.hours_failed
+            duk_complete = result.complete
+            duk_blocked = result.blocked
+            duk_blocked_reason = result.blocked_reason
+            if duk_blocked:
+                print(f"    {symbol}: BLOCKED - {duk_blocked_reason}")
+            if not m1.empty:
+                m15 = resample_ohlc(m1, "15m")
+                renamed = m15.copy()
+                for src, dst in (
+                    ("bid_open", "open"),
+                    ("bid_high", "high"),
+                    ("bid_low", "low"),
+                    ("bid_close", "close"),
+                ):
+                    if src in renamed.columns:
+                        renamed[dst] = renamed[src].astype(float)
+                renamed = renamed.drop(
+                    columns=[c for c in renamed.columns if c.startswith(("bid_", "ask_"))]
+                )
+                keep_m1 = [
+                    c
+                    for c in renamed.columns
+                    if c in ("open", "high", "low", "close", "volume")
+                ]
+                renamed = renamed[keep_m1]
+                # Drop non-positive / NaN bars: corrupt Dukascopy payloads must never be staged.
+                ohlc_cols = [
+                    c
+                    for c in ("open", "high", "low", "close")
+                    if c in renamed.columns
+                ]
+                if ohlc_cols:
+                    prices = renamed[ohlc_cols].astype(float)
+                    renamed = renamed[
+                        prices.gt(0).all(axis=1) & prices.notna().all(axis=1)
+                    ].copy()
+                deep_frame = renamed
+                deep_usable = not renamed.empty
+                deep_source = "Dukascopy"
+                if deep_usable and not yahoo.empty:
+                    y_level = float(yahoo["close"].astype(float).median())
+                    d_level = float(renamed["close"].astype(float).median())
+                    if y_level > 0 and not (0.5 * y_level < d_level < 2.0 * y_level):
                         print(
-                            f"    {symbol}: computed basis offset {computed:+.5f} implausible vs "
-                            f"Yahoo level — not persisted"
+                            f"    {symbol}: Dukascopy scale ({d_level:.4f}) mismatches Yahoo mid "
+                            f"({y_level:.4f}) — Dukascopy not used for basis offset"
                         )
-    except Exception as exc:  # Dukascopy failure must never abort the download
-        print(f"    {symbol}: Dukascopy unavailable ({type(exc).__name__}: {exc}) — Yahoo-only")
+                        deep_usable = False
+                    else:
+                        computed = basis_offset(yahoo, renamed)
+                        if _basis_is_sane(symbol, yahoo, renamed, computed):
+                            offset = computed
+                        else:
+                            print(
+                                "    "
+                                f"{symbol}: computed basis offset {computed:+.5f} implausible "
+                                f"vs Yahoo level — not persisted"
+                            )
+        except Exception as exc:  # Dukascopy failure must never abort the download
+            print(
+                f"    {symbol}: Dukascopy unavailable "
+                f"({type(exc).__name__}: {exc}) — Yahoo-only"
+            )
 
     # ------------------------------------------------------------------
     # Stage deep history: Dukascopy M1 resampled to 15m (offset-adjusted
@@ -835,9 +917,21 @@ def download_history(
     # on overlap via merge_frames (keep="last").
     # ------------------------------------------------------------------
     staging_frames: list[pd.DataFrame] = []
-    if dukascook_usable and renamed is not None and not renamed.empty:
-        d15 = renamed.copy()
-        # Apply basis offset so Dukascopy bid scale matches Yahoo mid scale.
+    if deep_usable and deep_frame is not None and not deep_frame.empty:
+        d15 = deep_frame.copy()
+        # Keep mid columns for a uniform merge: HistData exposes open/high/low/close
+        # mid columns alongside bid/ask; Dukascopy already renames bid_* -> mid.
+        mid_cols = [c for c in d15.columns if c in ("open", "high", "low", "close", "volume")]
+        d15 = d15[mid_cols]
+        # HistData serves M1 quotes; aggregate to 15m like the Dukascopy path does
+        # (line 833) so staging holds uniform timeframe candles.
+        d15 = resample_ohlc(d15, "15m")
+        if d15.empty:
+            print(
+                f"    {symbol}: HistData frame resampled to empty — dropping deep staging"
+            )
+            deep_usable = False
+        # Apply basis offset so the deep-history source's mid scale matches Yahoo mid scale.
         if offset != 0.0:
             for col in ("open", "high", "low", "close"):
                 if col in d15.columns:
@@ -847,19 +941,43 @@ def download_history(
         staging_frames.append(yahoo)
 
     total_requested_hours = max(int((end - start).total_seconds() // 3600), 1)
-    duk_covered_hours = max(duk_hours_fetched + duk_hours_empty, 0)
-    duk_coverage_pct = round(duk_covered_hours / total_requested_hours * 100, 1)
+    # Coverage source picked by whichever deep-history provider supplied data.
+    if deep_source == "HistData":
+        total_months = max(int((end.year - start.year) * 12 + (end.month - start.month)), 1)
+        deep_coverage_pct = round(hist_months_fetched / total_months * 100, 1)
+        deep_blocked = hist_blocked
+        deep_complete = hist_complete
+        deep_tag = (
+            f" HistData basis offset {offset:+.5f} "
+            f"({hist_months_fetched} m fetched/{hist_months_empty} m empty/"
+            f"{hist_months_failed} m failed)"
+        )
+    else:
+        duk_covered_hours = max(duk_hours_fetched + duk_hours_empty, 0)
+        deep_coverage_pct = round(duk_covered_hours / total_requested_hours * 100, 1)
+        deep_blocked = duk_blocked
+        deep_blocked_reason = duk_blocked_reason
+        deep_complete = duk_complete
+        if deep_usable:
+            deep_tag = (
+                f" Dukascopy basis offset {offset:+.5f} ({price_to_pips(spec, offset):+.2f} pips, "
+                f"{duk_hours_fetched} h fetched/{duk_hours_empty} h empty/"
+                f"{duk_hours_failed} h failed)"
+            )
+        else:
+            deep_tag = f" Yahoo-only (no usable deep history; {duk_hours_fetched} h fetched/"
+            deep_tag += f"{duk_hours_empty} h empty/{duk_hours_failed} h failed)"
 
     if staging_frames:
         columns = ["open", "high", "low", "close", "volume"]
-        # merge_frames priority: Yahoo (first arg) > Dukascopy (second arg) > existing (None)
+        # merge_frames priority: Yahoo (first arg) > deep history (second arg) > existing (None)
         yahoo_frame = staging_frames[-1] if not yahoo.empty else None
-        duk_frame = (
+        deep_frame_arg = (
             staging_frames[0]
-            if (dukascook_usable and renamed is not None and not renamed.empty)
+            if (deep_usable and deep_frame is not None and not deep_frame.empty)
             else None
         )
-        merged_staging = merge_frames(yahoo_frame, duk_frame, None, columns)
+        merged_staging = merge_frames(yahoo_frame, deep_frame_arg, None, columns)
         staging.parent.mkdir(parents=True, exist_ok=True)
         _write_staging(merged_staging, staging)
 
@@ -885,7 +1003,7 @@ def download_history(
     # ------------------------------------------------------------------
     save_basis(_basis_path(data_dir, symbol), offset, now)
 
-    coverage_pct = duk_coverage_pct
+    coverage_pct = deep_coverage_pct
     if yahoo.empty and not staging.is_file():
         save_basis(_basis_path(data_dir, symbol), 0.0, now)
         return DownloadSummary(
@@ -926,29 +1044,21 @@ def download_history(
     actual_days_covered = contig
     remaining_days = max(int(math.ceil(days - actual_days_covered)), 0)
     coverage_pct = round(contig / days * 100, 1) if days > 0 else 0.0
-    pips = price_to_pips(spec, offset)
 
-    # Complete only when Dukascopy walked the whole range without the deadline
-    # or the circuit breaker cutting it, and it never tripped the breaker
-    # (Finding 4). Yahoo's 60-day tail alone (chunks_ok > 0) never covered 365
-    # days; counting it complete made every pair print green at ~4% coverage.
-    # Failed hours still leave gaps but don't block completeness: they retry
-    # on the next run via the M1 artifact.
-    complete = bool(duk_complete) and not duk_blocked
-    blocked_tag = f" BLOCKED ({duk_blocked_reason})" if duk_blocked else ""
-    duk_tag = (
-        f" Dukascopy basis offset {offset:+.5f} ({pips:+.2f} pips, "
-        f"{duk_hours_fetched} h fetched/{duk_hours_empty} h empty/{duk_hours_failed} h failed)"
-        if dukascook_usable
-        else f" Yahoo-only (no usable Dukascopy; {duk_hours_fetched} h fetched/"
-        f"{duk_hours_empty} h empty/{duk_hours_failed} h failed)"
-    )
+    # Complete only when the deep-history source walked the whole range without
+    # the deadline or the circuit breaker cutting it. Yahoo's 60-day tail alone
+    # never covered 365 days; counting it complete made every pair print green
+    # at ~4% coverage. Failed months still leave gaps but don't block
+    # completeness: they retry on the next run via the M1 artifact.
+    complete = bool(deep_complete) and not deep_blocked
+    blocked_tag = f" BLOCKED ({deep_blocked_reason})" if deep_blocked else ""
+    deep_tag = deep_tag or " Yahoo-only (no usable deep history)"
     summary = (
         f"{symbol}: wrote {staged_count} 15m bars "
         f"({first.date()} -> {last.date()}) to {staging.name}; "
         f"contiguous {actual_days_covered:.1f}/{days} days -> coverage {coverage_pct}% "
         f"({remaining_days} days remaining)"
-        f"{blocked_tag}{duk_tag}; "
+        f"{blocked_tag}{deep_tag}; "
         f"{chunks_ok}/{total_chunks} Yahoo chunk(s) ok"
         f" progress: {progress_path.name}"
     )

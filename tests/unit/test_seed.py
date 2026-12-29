@@ -306,6 +306,15 @@ def test_download_history_staging_holds_yahoo_mid_scale_and_writes_basis(tmp_pat
             complete=True,
         )
 
+    def download_histdata(sym, s, e, max_minutes=None):  # stubbed: HistData unusable -> Dukascopy
+        return DownloadResult(
+            frame=pd.DataFrame(),
+            months_fetched=0,
+            months_empty=0,
+            months_failed=0,
+            complete=True,
+        )
+
     # Stubbed Yahoo fetch: mid prices overlapping the staging window (same two 15m bins).
     yahoo = pd.DataFrame(
         {
@@ -339,6 +348,7 @@ def test_download_history_staging_holds_yahoo_mid_scale_and_writes_basis(tmp_pat
         now=datetime(2024, 1, 3, tzinfo=UTC),
         data_dir=data_dir,
         get=get,
+        download_histdata=download_histdata,
         download=download,
     )
 
@@ -430,12 +440,22 @@ def test_download_history_dukascopy_called_with_full_range_not_just_overlap(
     data_dir = tmp_path / "data"
     now = datetime(2024, 1, 3, tzinfo=UTC)
     expect_start = now - timedelta(days=365)
+    def download_histdata(sym, s, e, max_minutes=None):  # stubbed: HistData unusable -> Dukascopy
+        return DownloadResult(
+            frame=pd.DataFrame(),
+            months_fetched=0,
+            months_empty=0,
+            months_failed=0,
+            complete=True,
+        )
+
     summary = download_history(
         SYMBOL,
         days=365,
         now=now,
         data_dir=data_dir,
         get=get,
+        download_histdata=download_histdata,
         download=download,
     )
 
@@ -560,6 +580,15 @@ def test_download_history_dukascopy_empty_staging_still_has_yahoo(tmp_path: Path
             complete=True,
         )
 
+    def download_histdata(sym, s, e, max_minutes=None):  # stubbed: HistData unusable -> Dukascopy
+        return DownloadResult(
+            frame=pd.DataFrame(),
+            months_fetched=0,
+            months_empty=0,
+            months_failed=0,
+            complete=True,
+        )
+
     data_dir = tmp_path / "data"
     summary = download_history(
         SYMBOL,
@@ -567,6 +596,7 @@ def test_download_history_dukascopy_empty_staging_still_has_yahoo(tmp_path: Path
         now=datetime(2024, 1, 3, tzinfo=UTC),
         data_dir=data_dir,
         get=get,
+        download_histdata=download_histdata,
         download=download,
     )
 
@@ -631,12 +661,22 @@ def test_download_history_scale_mismatch_yahoo_staged_anyway(tmp_path: Path) -> 
             }
             return 200, json.dumps(body)
 
+    def download_histdata(sym, s, e, max_minutes=None):  # stubbed: HistData unusable -> Dukascopy
+        return DownloadResult(
+            frame=pd.DataFrame(),
+            months_fetched=0,
+            months_empty=0,
+            months_failed=0,
+            complete=True,
+        )
+
     data_dir = tmp_path / "data"
     summary = download_history(
         SYMBOL,
         days=1,
         now=datetime(2024, 1, 3, tzinfo=UTC),
         data_dir=data_dir,
+        download_histdata=download_histdata,
         download=download,
         get=_YahooGet(),
     )
@@ -710,6 +750,15 @@ def test_download_history_partial_stages_and_does_not_raise(tmp_path: Path) -> N
         }
         return 200, json.dumps(body)
 
+    def download_histdata(sym, s, e, max_minutes=None):  # stubbed: HistData unusable -> Dukascopy
+        return DownloadResult(
+            frame=pd.DataFrame(),
+            months_fetched=0,
+            months_empty=0,
+            months_failed=0,
+            complete=True,
+        )
+
     data_dir = tmp_path / "data"
     summary = download_history(
         SYMBOL,
@@ -717,6 +766,7 @@ def test_download_history_partial_stages_and_does_not_raise(tmp_path: Path) -> N
         now=datetime(2024, 1, 3, tzinfo=UTC),
         data_dir=data_dir,
         get=get,
+        download_histdata=download_histdata,
         download=download,
     )
 
@@ -1146,6 +1196,15 @@ def test_end_to_end_download_history_twice_resumes_and_stages(tmp_path: Path) ->
     data_dir = tmp_path / "data"
     now = datetime(2024, 1, 3, tzinfo=UTC)
 
+    def download_histdata(sym, s, e, max_minutes=None):  # stubbed: HistData unusable -> Dukascopy
+        return DownloadResult(
+            frame=pd.DataFrame(),
+            months_fetched=0,
+            months_empty=0,
+            months_failed=0,
+            complete=True,
+        )
+
     # Run 1: full Dukascopy span (365 days) + Yahoo 60d tail. Staging written.
     r1 = download_history(
         SYMBOL,
@@ -1153,6 +1212,7 @@ def test_end_to_end_download_history_twice_resumes_and_stages(tmp_path: Path) ->
         now=now,
         data_dir=data_dir,
         get=get,
+        download_histdata=download_histdata,
         download=download,
     )
     assert r1.complete is True
