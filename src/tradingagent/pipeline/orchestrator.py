@@ -7,8 +7,9 @@ CandleClosed -> kill switch -> data gate -> market filters -> strategies -> pred
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -454,8 +455,20 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
             return approved
         # For other issues, log and continue to allow tracking of open signals.
         # Deduplicate so a persistent historical gap doesn't spam once per candle.
+        # Key on the gap's first timestamp (stable across candles) rather than the
+        # full problem string, whose gap count changes every cycle (3 -> 4 -> 5 ...).
         details = "; ".join(problems)
-        warning_key = (event.symbol, event.timeframe, details)
+        gap_key = ""
+        m = re.search(r"(\d{4}-\d{2}-\d{2}[\sT]\d{2}:\d{2}:\d{2}[^\s,]*)", details)
+        if m:
+            try:
+                parsed = datetime.fromisoformat(m.group(1).replace(" ", "T"))
+            except ValueError:
+                parsed = None
+            if parsed is not None and parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=UTC)
+            gap_key = parsed.isoformat() if parsed else details
+        warning_key = (event.symbol, event.timeframe, gap_key or details)
         if warning_key not in _DATA_WARNING_CACHE:
             logger.warning(
                 "Data issues for %s %s (proceeding anyway): %s",
