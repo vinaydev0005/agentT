@@ -69,7 +69,7 @@ class FxCalendar:
             self._week_open.hour * 3600 + self._week_open.minute * 60 + self._week_open.second
         )
         rollover_cutoff = _ROLLOVER.hour * 3600
-        return np.where(
+        mask: np.ndarray = np.where(
             weekday == 5,
             False,
             np.where(
@@ -78,6 +78,7 @@ class FxCalendar:
                 np.where(weekday == 4, seconds < rollover_cutoff, True),
             ),
         )
+        return mask
 
     def is_holiday(self, at: datetime) -> bool:
         ny = ensure_utc(at).astimezone(NEW_YORK)
