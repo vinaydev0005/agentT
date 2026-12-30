@@ -37,7 +37,7 @@ pair (e.g. EUR_USD 191h fetched / 168h empty / 117h failed); staging coverage ~3
   closures, ≥98% expected bars, failing pairs listed). Status: DONE (`_expected_bar_coverage`
   and `_large_price_jumps` wired into `_seed_one` before archive write).
 - Phase 3 deep-history (#17) — measured HistData→Yahoo basis offset replaces hard-coded +0.00000 (Finding 5), applied only on sane level/correlation. Status: DONE (08f160a).
-- Phase 6 (#20) — real sample counts via `build_samples` (delete the 0.05 estimate). Status: DONE for removal; real per-pair counts pending full-pipeline results (task #40).
+- Phase 6 (#20) — real sample counts via `build_samples` (delete the 0.05 estimate). Status: DONE — `_step_ml` now logs `ML filter {name}: {symbol} -> {N} samples` per pair per cycle (commit 8c7ad86); real counts appear on every learning run instead of the old `span_days × 96 × 0.05` estimate.
 - Phase 7 (#21) — 2 end-to-end workflow_dispatch runs + final report. Status: IN PROGRESS (run 52587209319 dispatched, seed-and-learn running).
 
 Additional completed work outside the #14-#21 plan:
@@ -52,3 +52,6 @@ Additional completed work outside the #14-#21 plan:
 - c2ffc4b/ad550bc — feat/probe fix(probe): Phase 0 probe-sources workflow + CLI command; Twelve Data header auth
 - 8ae05ae — feat(pipeline): cache deep-history staging between full-pipeline runs (Finding 5)
 - 08f160a — fix(data): single HTF alert source across restarts; measured HistData offset (Findings 2/5/6): gap policy single source of truth, persistent AlertState dedup with 24h re-alert window, measured HistData→Yahoo basis offset instead of hard-coded +0.00000
+- 6cd1967 — fix(pipeline): dedup HTF data-warnings by gap timestamp to stop log spam
+- 58e822e — sec(data): harden alert-state path and timestamp parsing
+- 8c7ad86 — fix(learning): print per-pair build_samples counts (task #40)
