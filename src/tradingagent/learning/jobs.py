@@ -307,6 +307,7 @@ def _step_ml(ctx: LearningContext, report: LearningReport) -> None:
             frames = load_frames(ctx, symbol, entry_tf, htf)
             if frames is None:
                 continue
+            before = len(samples)
             samples += build_samples(
                 frames,
                 symbol,
@@ -315,6 +316,8 @@ def _step_ml(ctx: LearningContext, report: LearningReport) -> None:
                 strategy,
                 RiskChain([MinRiskReward(ctx.config.risk.min_risk_reward)]),
             )
+            pair_samples = len(samples) - before
+            report.lines.append(f"ML filter {name}: {symbol} -> {pair_samples} samples")
     if not samples:
         report.lines.append(f"ML filter: no training data yet across {len(enabled)} strategy(ies).")
         return
