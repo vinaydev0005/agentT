@@ -379,11 +379,16 @@ def _resolve_open_signals(event: CandleClosed, candles: pd.DataFrame, d: Deps) -
                 d.bus.publish(ComponentError(at=event.at, component="notifier", detail=detail))
 
     # Automatic drawdown / consecutive-loss halts (kill switch tiering).
+    # Only losses on signals that were in LIVE mode engage the switch:
+    # shadow outcomes never pause anything, so learning keeps its samples.
     if d.kill_switch is not None and d.store is not None:
         try:
+            live_signal_ids = {s.id for s in d.store.all_signals() if s.mode == "live"}
             outcomes = list(d.store.get_outcomes())
             streak = 0
             for o in reversed(outcomes):
+                if o.signal_id not in live_signal_ids:
+                    continue  # shadow losses never pause anything
                 if o.r_multiple < 0:
                     streak += 1
                 else:
@@ -481,18 +486,23 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
     # open signals keep being tracked even while paused or filtered
     _resolve_open_signals(event, candles, d)
 
-    if d.kill_switch.engaged():
+    # Per-candle suppression event for the kill switch. One per candle while
+    # engaged. Filters are skipped while blocked so exactly one suppression per
+    # candle is emitted; shadow signals still store below so learning keeps
+    # its samples while live delivery is blocked.
+    kill_switch_blocked = d.kill_switch.engaged()
+    kill_switch_reason = d.kill_switch.reason
+    if kill_switch_blocked:
         d.bus.publish(
             SignalSuppressed(
                 at=event.at,
                 symbol=event.symbol,
                 timeframe=event.timeframe,
-                reason=f"kill switch engaged ({d.kill_switch.reason})",
+                reason=f"kill switch engaged ({kill_switch_reason})",
             )
         )
-        return approved
 
-    reason = d.filters.blocked(event, candles)
+    reason = d.filters.blocked(event, candles) if not kill_switch_blocked else None
     if reason is not None:
         d.bus.publish(
             SignalSuppressed(
@@ -635,6 +645,15 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
                         reason=decision.reason or "",
                     )
                 )
+                continue
+            if kill_switch_blocked and signal.mode == "live":
+                # Live signal blocked by the kill switch: not stored, not delivered.
+                # Shadow signals still store below so learning keeps its samples
+                # while live delivery is paused.
+                continue
+            if kill_switch_blocked and signal.mode == "live":
+                # Live signal suppressed by the kill switch: not stored, not delivered.
+                # Shadow signals continue to be stored so learning keeps its samples.
                 continue
             d.store.save_signal(signal)
             delivered = False

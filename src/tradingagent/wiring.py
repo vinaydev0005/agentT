@@ -352,7 +352,11 @@ def build_live(
         notify=notifier,
         strategies=strategies,
         risk=build_risk_chain(config),
-        kill_switch=KillSwitch(flag_file=kill_flag),
+        kill_switch=KillSwitch(
+            flag_file=kill_flag,
+            max_consecutive_losses=config.risk.consecutive_loss_pause,
+            state_path=data_dir / "kill_switch.json",
+        ),
         filters=filters,
         calendar=calendar,
         max_gap_bars=market.max_bar_lag_bars,

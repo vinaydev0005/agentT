@@ -8,6 +8,9 @@ The original flag-file kill switch is preserved: `engage()`/`release()` and the
 * `tiered_pause(consecutive_losses, max_consecutive)` — engages when losses stack.
 * `cooldown_until` — after engaging, stays down for `cooldown_minutes` even if
   equity recovers (prevents whipsaw re-entry).
+* Persisted state in `state_path`: engaged flag, reason, engaged_at, hard/manual
+  flag. Survives worker restarts: a manual halt stays engaged; an automatic halt
+  expires by cooldown time; neither re-engages from scratch.
 
 Nothing here changes signal flow: `engaged()` is read by the orchestrator exactly
 as before.
@@ -15,7 +18,8 @@ as before.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from tradingagent.adapters.clock import SystemClock
@@ -33,6 +37,10 @@ class KillSwitch:
       after `cooldown_minutes`, measured on the supplied `Clock` (replay time in tests/backtest,
       real time in live via `SystemClock`).
 
+    State is persisted to `state_path` (JSON) so it survives worker restarts:
+    a manual halt stays engaged across restarts; an automatic halt expires by
+    cooldown time; neither re-engages from scratch.
+
     Nothing here changes signal flow: `engaged()` is read by the orchestrator exactly as before.
     """
 
@@ -43,6 +51,7 @@ class KillSwitch:
         cooldown_minutes: int = 60,
         max_consecutive_losses: int = 3,
         clock: Clock | None = None,
+        state_path: Path | None = None,
     ) -> None:
         self._flag_file = flag_file
         self._clock = clock or SystemClock()
@@ -53,10 +62,47 @@ class KillSwitch:
         self._cooldown_minutes = cooldown_minutes
         self._max_drawdown_pct = max_drawdown_pct
         self._max_consecutive_losses = max_consecutive_losses
+        self._state_path = state_path
         # running peak for drawdown calc
         self._peak_equity: float | None = None
+        self._load_state()
 
-    # ---- manual control ----------------------------------------------------
+    # ---- persistence ----------------------------------------------------------
+
+    def _load_state(self) -> None:
+        """Load persisted engagement state, if any. A missing file is a clean start."""
+        if self._state_path is None or not self._state_path.is_file():
+            return
+        try:
+            data = json.loads(self._state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict) or not data.get("engaged"):
+            return
+        self._engaged = True
+        self._hard = bool(data.get("hard", False))
+        self._reason = data.get("reason") or "restored from state"
+        try:
+            self._engaged_at = datetime.fromisoformat(data["engaged_at"])
+            if self._engaged_at.tzinfo is None:
+                self._engaged_at = self._engaged_at.replace(tzinfo=UTC)
+        except (KeyError, ValueError):
+            self._engaged_at = self._clock.now()
+
+    def _save_state(self) -> None:
+        """Persist current engagement state to disk (additive, never deletes)."""
+        if self._state_path is None:
+            return
+        self._state_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "engaged": self._engaged,
+            "hard": self._hard,
+            "reason": self._reason,
+            "engaged_at": self._engaged_at.isoformat() if self._engaged_at else None,
+        }
+        self._state_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    # ---- manual control -------------------------------------------------------
 
     def engage(self, reason: str) -> None:
         """Manually engage a hard block that lasts until release()."""
@@ -64,12 +110,14 @@ class KillSwitch:
         self._hard = True
         self._engaged_at = self._clock.now()
         self._reason = reason
+        self._save_state()
 
     def release(self) -> None:
         self._engaged = False
         self._hard = False
         self._reason = None
         self._engaged_at = None
+        self._save_state()
 
     def engaged(self) -> bool:
         if self._flag_file is not None and self._flag_file.exists():
@@ -92,7 +140,7 @@ class KillSwitch:
             return f"flag file present: {self._flag_file}"
         return None
 
-    # ---- automatic drawdown / consecutive-loss halts -----------------------
+    # ---- automatic drawdown / consecutive-loss halts --------------------------
 
     def update_equity(self, equity: float) -> str | None:
         """Record latest equity. Returns a halt reason if the drawdown tripped,
@@ -110,6 +158,7 @@ class KillSwitch:
             self._engaged = True
             self._engaged_at = self._clock.now()
             self._reason = f"drawdown {drawdown_pct:.2f}% from peak exceeds {label}%"
+            self._save_state()
             return self._reason
         return None
 
@@ -129,6 +178,7 @@ class KillSwitch:
             self._reason = (
                 f"{consecutive_losses} consecutive losses (pause at {self._max_consecutive_losses})"
             )
+            self._save_state()
             return self._reason
         return None
 
