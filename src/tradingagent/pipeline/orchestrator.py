@@ -754,13 +754,18 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
                         d.notify.send(_format_shadow_alert(signal, d))
                         delivered = True
                         _increment_shadow_alert(day)
-                    except Exception as exc:  # alert failure must never kill the signal
-                        reason = f"{type(exc).__name__}: {exc}"
+                    except Exception:  # alert failure must never kill the signal
+                        # Keep the raw exception out of the shared event bus; log it
+                        # server-side only and publish an operator-safe detail.
                         logger.exception(
                             "shadow alert failed for %s %s", signal.symbol, signal.strategy
                         )
                         d.bus.publish(
-                            ComponentError(at=event.at, component="notifier", detail=reason)
+                            ComponentError(
+                                at=event.at,
+                                component="notifier",
+                                detail="shadow alert delivery failed",
+                            )
                         )
             if mode == "live":
                 try:
