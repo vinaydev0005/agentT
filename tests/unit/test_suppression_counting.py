@@ -6,9 +6,8 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from tradingagent.pipeline import orchestrator as _orchestrator
 from tradingagent.pipeline.orchestrator import (
-    _SHADOW_ALERT_COUNTS,
-    _SUPPRESSION_COUNTS,
     _count_suppression,
     _increment_shadow_alert,
     _shadow_alert_count,
@@ -22,12 +21,17 @@ from tradingagent.pipeline.orchestrator import (
 
 @pytest.fixture(autouse=True)
 def _reset_pipeline_counters():
-    """Clear module-global suppression / shadow-alert counters between tests."""
-    _SUPPRESSION_COUNTS.clear()
-    _SHADOW_ALERT_COUNTS.clear()
+    """Clear module-global suppression / shadow-alert counters between tests.
+
+    Resets the real attributes on tradingagent.pipeline.orchestrator (not the
+    local import aliases, which `reconcile_*`/`reset_*` rebind). This keeps every
+    test's state isolated regardless of test ordering in the full suite.
+    """
+    _orchestrator._SUPPRESSION_COUNTS = {}
+    _orchestrator._SHADOW_ALERT_COUNTS = {}
     yield
-    _SUPPRESSION_COUNTS.clear()
-    _SHADOW_ALERT_COUNTS.clear()
+    _orchestrator._SUPPRESSION_COUNTS = {}
+    _orchestrator._SHADOW_ALERT_COUNTS = {}
 
 
 def test_count_suppression_groups_by_reason_and_day() -> None:
@@ -46,7 +50,8 @@ def test_count_suppression_groups_by_reason_and_day() -> None:
 
 
 def test_reset_suppressions_for_day_drops_only_that_day() -> None:
-    _SUPPRESSION_COUNTS.clear()  # immune to cross-test state: start from a clean slate
+    # fixture already resets module state; start explicitly clean per ordering
+    _orchestrator._SUPPRESSION_COUNTS = {}
     now = datetime(2026, 12, 30, 10, 0, tzinfo=UTC)
     _count_suppression("EUR_USD", "15m", "market closed", now)
     _count_suppression("EUR_USD", "15m", "market closed", now - timedelta(days=1))

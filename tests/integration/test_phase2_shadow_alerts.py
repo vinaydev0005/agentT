@@ -24,9 +24,8 @@ from tradingagent.domain.models import Side, Signal
 from tradingagent.engine.digest import check_daily_digest
 from tradingagent.fx.calendar import FxCalendar
 from tradingagent.guards.kill_switch import KillSwitch
+from tradingagent.pipeline import orchestrator as _orchestrator
 from tradingagent.pipeline.orchestrator import (
-    _SHADOW_ALERT_COUNTS,
-    _SUPPRESSION_COUNTS,
     ActiveStrategy,
     Deps,
     _count_suppression,
@@ -43,12 +42,17 @@ HTF = uptrend_htf()
 
 @pytest.fixture(autouse=True)
 def _reset_pipeline_counters():
-    """Clear module-global suppression / shadow-alert counters between tests."""
-    _SUPPRESSION_COUNTS.clear()
-    _SHADOW_ALERT_COUNTS.clear()
+    """Clear module-global suppression / shadow-alert counters between tests.
+
+    Resets the real attributes on tradingagent.pipeline.orchestrator (not the
+    local import aliases, which `reconcile_*`/`reset_*` rebind). This keeps every
+    test's state isolated regardless of global test ordering in the full suite.
+    """
+    _orchestrator._SUPPRESSION_COUNTS = {}
+    _orchestrator._SHADOW_ALERT_COUNTS = {}
     yield
-    _SUPPRESSION_COUNTS.clear()
-    _SHADOW_ALERT_COUNTS.clear()
+    _orchestrator._SUPPRESSION_COUNTS = {}
+    _orchestrator._SHADOW_ALERT_COUNTS = {}
 
 
 def _config(shadow_alerts: bool = False, shadow_alerts_per_day: int = 20) -> AppConfig:
@@ -125,7 +129,8 @@ def test_shadow_signal_not_sent_when_shadow_alerts_off(tmp_path) -> None:
 
 
 def test_digest_includes_suppression_counts(tmp_path) -> None:
-    _SUPPRESSION_COUNTS.clear()  # immune to cross-test state: start from a clean slate
+    # fixture already resets module state; start explicitly clean per ordering
+    _orchestrator._SUPPRESSION_COUNTS = {}
     yesterday = datetime(2026, 12, 29, 10, 0, tzinfo=UTC)
     today = datetime(2026, 12, 30, 10, 0, tzinfo=UTC)
     clock = FakeClock(today)
