@@ -15,6 +15,7 @@ from tradingagent.adapters.notify.formatting import format_shadow_digest
 from tradingagent.adapters.storage.digest_state import DigestState
 from tradingagent.domain.models import Signal
 from tradingagent.fx.calendar import fx_trading_day
+from tradingagent.pipeline.orchestrator import suppression_counts_for_day
 
 if TYPE_CHECKING:
     from tradingagent.pipeline.orchestrator import Deps
@@ -39,8 +40,16 @@ def send_digest(deps: Deps, day: date) -> bool:
     zero-signal case as "Shadow summary (...) — no signals." which is an acceptable heartbeat.
     """
     outcomes = {outcome.signal_id: outcome for outcome in deps.store.get_outcomes()}
+    signals = shadow_signals_of(deps, day)
     try:
-        deps.notify.send_admin(format_shadow_digest(shadow_signals_of(deps, day), outcomes, day))
+        deps.notify.send_admin(
+            format_shadow_digest(
+                signals,
+                outcomes,
+                day,
+                suppressions=suppression_counts_for_day(day),
+            )
+        )
     except Exception:  # a failed digest must never stop the pipeline
         logger.exception("shadow digest failed")
         return False

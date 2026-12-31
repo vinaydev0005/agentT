@@ -147,9 +147,16 @@ def _r(value: float, decimals: int) -> str:
 
 
 def format_shadow_digest(
-    signals: Sequence[Signal], outcomes: Mapping[str, Outcome], day: date
+    signals: Sequence[Signal],
+    outcomes: Mapping[str, Outcome],
+    day: date,
+    suppressions: Mapping[tuple[str, str, str], int] | None = None,
 ) -> str:
     """The daily summary of what the shadow strategies found (spec §6.6).
+
+    `suppressions` maps (symbol, timeframe, reason) -> count of SignalSuppressed
+    events emitted for that trading day. It is rendered so the operator can see
+    why shadow signals weren't produced even on days with none.
 
     Shadow summary (18 Nov) — 6 signals, win 58%, avg +0.24R, total +1.4R
     trend_pullback 4 signals +0.9R   ema_adx 2 signals +0.5R
@@ -183,6 +190,16 @@ def format_shadow_digest(
     lines.append(
         "   ".join(f"{name} {count} signals {_r(total, 1)}" for name, count, total in rows)
     )
+
+    if suppressions:
+        lines.append("Suppressed:")
+        suppressed_rows = sorted(suppressions.items(), key=lambda kv: (-kv[1], kv[0]))
+        lines.append(
+            "   ".join(
+                f"{symbol} {timeframe} {reason} ×{count}"
+                for (symbol, timeframe, reason), count in suppressed_rows
+            )
+        )
 
     if rows and rows[0][2] > 0:
         lines.append(f"/live on {rows[0][0]}   to start receiving actionable alerts.")
