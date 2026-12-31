@@ -37,7 +37,15 @@ pair (e.g. EUR_USD 191h fetched / 168h empty / 117h failed); staging coverage ~3
   closures, ≥98% expected bars, failing pairs listed). Status: DONE (`_expected_bar_coverage`
   and `_large_price_jumps` wired into `_seed_one` before archive write).
 - Phase 3 deep-history (#17) — measured HistData→Yahoo basis offset replaces hard-coded +0.00000 (Finding 5), applied only on sane level/correlation. Status: DONE (08f160a).
+- Phase 1 (kill switch) — status CHANGE: PAUSED at commit be9d4cb. Kill switch fixed: pause at 4 (from risk.yaml consecutive_loss_pause instead of hardcoded 3), counts only live-mode losses (shadow never pauses), persists state to state_dir/kill_switch.json survived restart, one admin message per engagement/release. CI green both Python 3.11 & 3.12.
 - Phase 6 (#20) — real sample counts via `build_samples` (delete the 0.05 estimate). Status: DONE — `_step_ml` now logs `ML filter {name}: {symbol} -> {N} samples` per pair per cycle (commit 8c7ad86); real counts appear on every learning run instead of the old `span_days × 96 × 0.05` estimate.
+- Phase 2 (signal-flow / shadow alerts) — DONE:
+  * `shadow_alerts` / `shadow_alerts_per_day` added to Settings (default off; shadow stays stored & measured, never messaged unless enabled). Commit b4a3e04.
+  * Suppression counters per (symbol, timeframe, reason, fx_trading_day) at the three suppression sites (market closed, kill switch engaged, filter blocked); shadow-alert cap per trading day. Commit abb94e9.
+  * `format_shadow_digest` renders a "Suppressed:" section sorted by count desc then key, omitted when empty; `send_digest` wires `suppression_counts_for_day(day)`. Commit 61d51d1.
+  * `run_shutdown` resets today's suppression and shadow-alert counters after the digest so tomorrow starts fresh; `reconcile_*` accept an explicit `today` for determinism. Commit bf0c512.
+  * Security: `ComponentError` no longer interpolates raw exceptions onto the event bus (operator-safe detail; trace in server log). Commit cab23b5.
+  * Kill-switch guard retained: live signals are not stored/delivered while engaged; shadow still stores for learning. Verified: 11 new tests pass (unit test_suppression_counting.py 6, integration test_phase2_shadow_alerts.py 5), ruff check/format clean, mypy 116 files clean, full suite 835 passed with only the pre-existing test_orchestrator_fx.py failure remaining.
 - Phase 7 (#21) — 2 end-to-end workflow_dispatch runs + final report. Status: IN PROGRESS (run 52587209319 dispatched, seed-and-learn running).
 
 Additional completed work outside the #14-#21 plan:
