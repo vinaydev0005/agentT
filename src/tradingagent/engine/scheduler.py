@@ -14,7 +14,14 @@ from tradingagent.domain.events import CandleClosed
 from tradingagent.domain.models import Signal
 from tradingagent.engine.digest import check_daily_digest
 from tradingagent.engine.learning_schedule import run_due_learning_cycles
-from tradingagent.pipeline.orchestrator import Deps, on_candle_closed, reconcile_alert_state
+from tradingagent.fx.calendar import fx_trading_day
+from tradingagent.pipeline.orchestrator import (
+    Deps,
+    on_candle_closed,
+    reconcile_alert_state,
+    reset_shadow_alerts_for_day,
+    reset_suppressions_for_day,
+)
 from tradingagent.ports import Clock
 from tradingagent.utils.timeutils import ensure_utc, timeframe_to_timedelta
 
@@ -74,16 +81,21 @@ def run_once(deps: Deps, scheduler: CandleScheduler, now: datetime | None = None
 
 
 def run_shutdown(deps: Deps, now: datetime | None = None) -> None:
-    """The worker's shutdown phase: the daily digest, then the learning cycles.
+    """The worker's shutdown phase: digest, learning cycles, then per-day counters reset.
 
     Spec §8.2: both learning phases run after the trading loop exits, so there is never a
     second writer and no learning run collides with a trading run. Never raises: a failure is
     logged so it cannot hide an earlier error or block exit.
     """
+    today = fx_trading_day(deps.clock.now()) if now is None else fx_trading_day(now)
     try:
         check_daily_digest(deps)
         run_due_learning_cycles(deps, now)
         reconcile_alert_state()
+        # Suppression counters and shadow-alert caps apply per trading day; drop
+        # today's counters once its digest went out so tomorrow starts fresh.
+        reset_suppressions_for_day(today)
+        reset_shadow_alerts_for_day(today)
     except Exception:  # a failing shutdown must never raise
         logger.exception("shutdown phase failed")
 
