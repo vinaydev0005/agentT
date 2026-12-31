@@ -25,6 +25,12 @@ class Settings(_Strict):
     mode: Mode = Mode.SIGNAL_ONLY
     timezone: Literal["UTC"] = "UTC"
     selftest_on_start: bool = True
+    # When true, shadow signals are also sent to Telegram as "PAPER (shadow)" alerts,
+    # capped at `shadow_alerts_per_day` per trading day. Default off: shadow signals
+    # are stored and logged but never messaged, so a quiet bot isn't mistaken for a
+    # broken one by a flood of paper alerts.
+    shadow_alerts: bool = False
+    shadow_alerts_per_day: int = Field(default=20, ge=1, le=500)
 
 
 class RiskConfig(_Strict):

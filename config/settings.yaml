@@ -1,3 +1,9 @@
 mode: signal_only        # PERMANENT: signal_only. paper/live_manual/live_auto are refused by build_live (order execution is not built).
 timezone: UTC
 selftest_on_start: true
+# Shadow signals are stored and logged but never messaged by default (shadow servers
+# as pre-forward-test: signals measured but not acted on). When shadow_alerts is true,
+# shadow signals are also sent to Telegram as "PAPER (shadow)" alerts, capped at
+# shadow_alerts_per_day per trading day so the operator stays sane.
+shadow_alerts: false
+shadow_alerts_per_day: 20
