@@ -14,16 +14,25 @@ The original flag-file kill switch is preserved: `engage()`/`release()` and the
 
 Nothing here changes signal flow: `engaged()` is read by the orchestrator exactly
 as before.
+
+The persisted state file is written owner-read/write only (0o600) because it
+carries engagement reasons and halting state — an operator-relevant secret that
+must not be world-readable.
 """
 
 from __future__ import annotations
 
 import json
+import os
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from tradingagent.adapters.clock import SystemClock
 from tradingagent.ports import Clock
+
+_STATE_FILE_MODE = 0o600
+_STATE_DIR_MODE = 0o700
 
 
 class KillSwitch:
@@ -90,17 +99,31 @@ class KillSwitch:
             self._engaged_at = self._clock.now()
 
     def _save_state(self) -> None:
-        """Persist current engagement state to disk (additive, never deletes)."""
+        """Persist current engagement state to disk (additive, never deletes).
+
+        The state file carries engagement reasons and halting state, so it is
+        written owner-read/write only (0o600) with an owner-only parent dir
+        (0o700) — it must not be world-readable.
+        """
         if self._state_path is None:
             return
-        self._state_path.parent.mkdir(parents=True, exist_ok=True)
+        self._state_path.parent.mkdir(parents=True, mode=_STATE_DIR_MODE, exist_ok=True)
         payload = {
             "engaged": self._engaged,
             "hard": self._hard,
             "reason": self._reason,
             "engaged_at": self._engaged_at.isoformat() if self._engaged_at else None,
         }
-        self._state_path.write_text(json.dumps(payload), encoding="utf-8")
+        fd = os.open(self._state_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, _STATE_FILE_MODE)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle)
+        except Exception:
+            # os.fdopen took ownership of `fd` on success; if it fails before
+            # taking ownership we close the bare descriptor ourselves.
+            with suppress(OSError):
+                os.close(fd)
+            raise
 
     # ---- manual control -------------------------------------------------------
 
