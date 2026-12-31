@@ -46,6 +46,7 @@ def test_count_suppression_groups_by_reason_and_day() -> None:
 
 
 def test_reset_suppressions_for_day_drops_only_that_day() -> None:
+    _SUPPRESSION_COUNTS.clear()  # immune to cross-test state: start from a clean slate
     now = datetime(2026, 12, 30, 10, 0, tzinfo=UTC)
     _count_suppression("EUR_USD", "15m", "market closed", now)
     _count_suppression("EUR_USD", "15m", "market closed", now - timedelta(days=1))

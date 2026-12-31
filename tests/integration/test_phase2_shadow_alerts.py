@@ -125,6 +125,7 @@ def test_shadow_signal_not_sent_when_shadow_alerts_off(tmp_path) -> None:
 
 
 def test_digest_includes_suppression_counts(tmp_path) -> None:
+    _SUPPRESSION_COUNTS.clear()  # immune to cross-test state: start from a clean slate
     yesterday = datetime(2026, 12, 29, 10, 0, tzinfo=UTC)
     today = datetime(2026, 12, 30, 10, 0, tzinfo=UTC)
     clock = FakeClock(today)
