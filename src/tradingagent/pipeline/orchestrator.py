@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -33,7 +33,7 @@ from tradingagent.domain.events import (
 from tradingagent.domain.models import PortfolioState, Signal, StrategyContext
 from tradingagent.evaluation.outcome_tracker import resolve_signal
 from tradingagent.filters.chain import FilterChain
-from tradingagent.fx.calendar import FxCalendar
+from tradingagent.fx.calendar import FxCalendar, fx_trading_day
 from tradingagent.fx.pips import default_spec, price_to_pips
 from tradingagent.fx.sizing import (
     floor_to_lot_step,
@@ -72,6 +72,92 @@ _HTF_SEEN_KEYS: set[str] = set()
 # persistent historical gap doesn't spam the log once per candle during backfill.
 # Key: (symbol, timeframe, problem_string)
 _DATA_WARNING_CACHE: set[tuple[str, str, str]] = set()
+
+# Per-reason suppression counters for the daily digest:
+# (symbol, timeframe, reason, fx_trading_day) -> count of SignalSuppressed events
+# emitted for that key while the cycle was running. Reset by reconcile_suppressions()
+# at each cycle end so the digest only counts suppressions from the day just ended.
+_SUPPRESSION_COUNTS: dict[tuple[str, str, str, date], int] = {}
+
+
+def _count_suppression(symbol: str, timeframe: str, reason: str, now: datetime) -> None:
+    """Increment the per-reason suppression counter for the given candle (per trading day)."""
+    _SUPPRESSION_COUNTS[(symbol, timeframe, reason, fx_trading_day(now))] = (
+        _SUPPRESSION_COUNTS.get((symbol, timeframe, reason, fx_trading_day(now)), 0) + 1
+    )
+
+
+def suppression_counts_for_day(day: date) -> dict[tuple[str, str, str], int]:
+    """Snapshot of suppression counts keyed by (symbol, timeframe, reason) for `day`."""
+    return {
+        (symbol, timeframe, reason): count
+        for (symbol, timeframe, reason, d), count in _SUPPRESSION_COUNTS.items()
+        if d == day
+    }
+
+
+def reset_suppressions_for_day(day: date) -> None:
+    """Drop suppression counters for `day` after its digest has been sent."""
+    global _SUPPRESSION_COUNTS
+    _SUPPRESSION_COUNTS = {
+        key: count for key, count in _SUPPRESSION_COUNTS.items() if key[3] != day
+    }
+
+
+# Shadow alerts sent per trading day (to cap the PAPER (shadow) flood).
+_SHADOW_ALERT_COUNTS: dict[date, int] = {}
+
+
+def _shadow_alert_count(day: date) -> int:
+    return _SHADOW_ALERT_COUNTS.get(day, 0)
+
+
+def _increment_shadow_alert(day: date) -> None:
+    _SHADOW_ALERT_COUNTS[day] = _shadow_alert_count(day) + 1
+
+
+def reset_shadow_alerts_for_day(day: date) -> None:
+    """Drop shadow-alert counters for `day` after its digest has been sent."""
+    global _SHADOW_ALERT_COUNTS
+    _SHADOW_ALERT_COUNTS = {d: c for d, c in _SHADOW_ALERT_COUNTS.items() if d != day}
+
+
+def reconcile_shadow_alerts(today: date | None = None) -> None:
+    """Drop shadow-alert counters older than `today` so long-running workers don't leak memory.
+
+    `today` defaults to the real FX trading day; callers running in tests or replay
+    should pass the day they keyed counters under so reconciliation is deterministic.
+    """
+    global _SHADOW_ALERT_COUNTS
+    today = today or fx_trading_day(datetime.now(UTC))
+    _SHADOW_ALERT_COUNTS = {d: c for d, c in _SHADOW_ALERT_COUNTS.items() if d == today}
+
+
+def _settings_shadow_alerts(d: Deps) -> bool:
+    """True when shadow signals should also be messaged as PAPER (shadow) alerts."""
+    return d.config is not None and d.config.settings.shadow_alerts
+
+
+def _format_shadow_alert(signal: Signal, d: Deps) -> str:
+    """A one-line shadow alert labelled PAPER so no one mistakes it for a live alert."""
+    return (
+        f"PAPER (shadow) {signal.symbol} {signal.side.value} [{signal.strategy}] "
+        f"@ {signal.entry:.5f} SL {signal.stop_loss:.5f} TP {signal.take_profit:.5f} "
+        f"→ {signal.risk_reward:.1f}R · {signal.reason}"
+    )
+
+
+def reconcile_suppressions(today: date | None = None) -> None:
+    """Drop suppression counters older than `today` so long-running workers don't leak memory.
+
+    `today` defaults to the real FX trading day; callers running in tests or replay
+    should pass the day they keyed counters under so reconciliation is deterministic.
+    """
+    global _SUPPRESSION_COUNTS
+    today = today or fx_trading_day(datetime.now(UTC))
+    _SUPPRESSION_COUNTS = {
+        key: count for key, count in _SUPPRESSION_COUNTS.items() if key[3] == today
+    }
 
 
 def _alert_state(d: Deps) -> AlertState:
@@ -406,6 +492,7 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
 
     # market closed (weekend): nothing to do, and no false "stale data" alarms
     if d.calendar is not None and not d.calendar.is_market_open(event.at - timedelta(seconds=1)):
+        _count_suppression(event.symbol, event.timeframe, "market closed", event.at)
         d.bus.publish(
             SignalSuppressed(
                 at=event.at, symbol=event.symbol, timeframe=event.timeframe, reason="market closed"
@@ -493,6 +580,7 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
     kill_switch_blocked = d.kill_switch.engaged()
     kill_switch_reason = d.kill_switch.reason
     if kill_switch_blocked:
+        _count_suppression(event.symbol, event.timeframe, "kill switch engaged", event.at)
         d.bus.publish(
             SignalSuppressed(
                 at=event.at,
@@ -504,6 +592,7 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
 
     reason = d.filters.blocked(event, candles) if not kill_switch_blocked else None
     if reason is not None:
+        _count_suppression(event.symbol, event.timeframe, reason, event.at)
         d.bus.publish(
             SignalSuppressed(
                 at=event.at, symbol=event.symbol, timeframe=event.timeframe, reason=reason
@@ -651,12 +740,28 @@ def on_candle_closed(event: CandleClosed, d: Deps) -> list[Signal]:
                 # Shadow signals still store below so learning keeps its samples
                 # while live delivery is paused.
                 continue
-            if kill_switch_blocked and signal.mode == "live":
-                # Live signal suppressed by the kill switch: not stored, not delivered.
-                # Shadow signals continue to be stored so learning keeps its samples.
-                continue
             d.store.save_signal(signal)
+
+            # Shadow signals are stored for the digest; only messaged when shadow_alerts
+            # is enabled, capped per trading day so the operator isn't flooded with
+            # PAPER (shadow) alerts.
             delivered = False
+            if mode == "shadow" and _settings_shadow_alerts(d):
+                day = fx_trading_day(event.at)
+                cap = d.config.settings.shadow_alerts_per_day if d.config is not None else 20
+                if _shadow_alert_count(day) < cap:
+                    try:
+                        d.notify.send(_format_shadow_alert(signal, d))
+                        delivered = True
+                        _increment_shadow_alert(day)
+                    except Exception as exc:  # alert failure must never kill the signal
+                        reason = f"{type(exc).__name__}: {exc}"
+                        logger.exception(
+                            "shadow alert failed for %s %s", signal.symbol, signal.strategy
+                        )
+                        d.bus.publish(
+                            ComponentError(at=event.at, component="notifier", detail=reason)
+                        )
             if mode == "live":
                 try:
                     d.notify.send(
