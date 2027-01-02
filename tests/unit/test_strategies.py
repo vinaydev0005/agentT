@@ -43,9 +43,9 @@ def test_buy_signal_with_exact_levels() -> None:
     atr = expected_atr(frame)
     assert signal.side is Side.BUY and signal.strategy == "trend_pullback"
     assert signal.entry == pytest.approx(frame.close.iloc[-1])
-    assert signal.stop_loss == pytest.approx(signal.entry - 1.5 * atr)
-    assert signal.take_profit == pytest.approx(signal.entry + 3.0 * atr)
-    assert signal.risk_reward == pytest.approx(2.0)
+    assert signal.stop_loss == pytest.approx(signal.entry - 1.2 * atr)
+    assert signal.take_profit == pytest.approx(signal.entry + 4.0 * atr)
+    assert signal.risk_reward == pytest.approx(4.0 / 1.2)
     assert signal.timestamp == frame.index[-1].to_pydatetime() + timedelta(minutes=15)
     assert "up-trend" in signal.reason and "RSI14" in signal.reason
 
@@ -72,8 +72,8 @@ def test_sell_signal_in_a_downtrend() -> None:
     (signal,) = TrendPullback().generate(frame, context(downtrend_htf()))
     atr = expected_atr(frame)
     assert signal.side is Side.SELL
-    assert signal.stop_loss == pytest.approx(signal.entry + 1.5 * atr)
-    assert signal.take_profit == pytest.approx(signal.entry - 3.0 * atr)
+    assert signal.stop_loss == pytest.approx(signal.entry + 1.2 * atr)
+    assert signal.take_profit == pytest.approx(signal.entry - 4.0 * atr)
     assert "down-trend" in signal.reason
 
 

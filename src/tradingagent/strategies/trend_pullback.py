@@ -36,8 +36,8 @@ class TrendPullback:
         rsi_period: int = 14,
         rsi_pullback_level: float = 40.0,
         atr_period: int = 14,
-        sl_atr_mult: float = 1.5,
-        tp_atr_mult: float = 3.0,
+        sl_atr_mult: float = 1.2,
+        tp_atr_mult: float = 4.0,
         max_spread_pips: float = 1.5,
     ) -> None:
         if not 0 < rsi_pullback_level < 50:

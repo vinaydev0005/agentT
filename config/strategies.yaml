@@ -11,8 +11,8 @@ trend_pullback:
     rsi_period: 14
     rsi_pullback_level: 40
     atr_period: 14
-    sl_atr_mult: 1.5
-    tp_atr_mult: 3.0
+    sl_atr_mult: 1.2
+    tp_atr_mult: 4.0
     max_spread_pips: 1.5
 ema_adx:
   enabled: true
