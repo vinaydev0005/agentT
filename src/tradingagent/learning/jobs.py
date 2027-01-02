@@ -294,6 +294,7 @@ def _step_ml(ctx: LearningContext, report: LearningReport) -> None:
     primary = ml.strategy or next(iter(enabled))
     samples: list[Sample] = []
     entry_tf = _entry_tf(ctx)
+    per_pair: dict[tuple[str, str], int] = {}
     for name in enabled:
         cfg = enabled[name]
         strategy = create_strategy(
@@ -303,6 +304,9 @@ def _step_ml(ctx: LearningContext, report: LearningReport) -> None:
         for symbol in symbols:
             if ctx.samples_loader is not None:
                 samples += ctx.samples_loader(symbol, name)
+                per_pair[(name, symbol)] = per_pair.get((name, symbol), 0) + len(
+                    ctx.samples_loader(symbol, name)
+                )
                 continue
             frames = load_frames(ctx, symbol, entry_tf, htf)
             if frames is None:
@@ -317,10 +321,28 @@ def _step_ml(ctx: LearningContext, report: LearningReport) -> None:
                 RiskChain([MinRiskReward(ctx.config.risk.min_risk_reward)]),
             )
             pair_samples = len(samples) - before
+            per_pair[(name, symbol)] = pair_samples
             report.lines.append(f"ML filter {name}: {symbol} -> {pair_samples} samples")
     if not samples:
         report.lines.append(f"ML filter: no training data yet across {len(enabled)} strategy(ies).")
         return
+    # Transparency: surface how much of the pooled set each strategy/symbol contributed
+    # and which pairs fall below min_samples, so "not enough data" is distinguishable
+    # from "genuinely no edge."
+    adequate = sum(1 for v in per_pair.values() if v >= ml.min_samples)
+    report.lines.append(
+        f"ML filter: {adequate}/{len(per_pair)} strategy-symbol pairs at or above "
+        f"min_samples={ml.min_samples}; total pooled {len(samples)} samples."
+    )
+    below = sorted(
+        (f"{name}:{symbol}" for (name, symbol), n in per_pair.items() if n < ml.min_samples),
+        key=lambda k: (-per_pair[(k.split(":")[0], k.split(":")[1])], k),
+    )
+    if below:
+        report.lines.append(
+            "ML filter: below min_samples (dropped from pooled candidate): "
+            + ", ".join(below)
+        )
     result = train_candidate(
         samples,
         TrainingSettings(
